@@ -21,6 +21,7 @@ from OmniVLA.inference.utils_policy import (
     transform_images_PIL_mask,
 )
 from .preprocess import build_mask, build_omnivla_edge_inputs, image_to_cv2, load_yaml
+from .stop_hold import StopHold
 from .toponav import TopologicalNavigator
 from .visualize import render_debug_image, to_image_msg
 
@@ -120,6 +121,11 @@ class OmniVLANavigationNode(Node):
         # 予測した経路(全点)が今の位置からこの距離[m]以内なら止める。0 で無効。
         # 4.8 秒(8 点 x 0.6 秒)で 0.3 m = 平均 0.06 m/s 以下のじわじわ進む経路を採用しない(学習の zero_stop_m と同じ考え方)
         self.stop_path_m = float(self.nav_cfg.get("stop_path_m", 0.0))
+        # 止まる予測を保つ(2026-11-26，stop_hold.py)。止まる予測が出たら stop_hold_sec 秒は止め，
+        # 進む予測が go_confirm_sec 秒以上続いたときだけ動き出す。どちらも 0 で無効
+        self.stop_hold = StopHold(
+            float(self.nav_cfg.get("stop_hold_sec", 0.0)), float(self.nav_cfg.get("go_confirm_sec", 0.0))
+        )
 
         modality_to_flags = {
             0: (False, False, False),  # satellite only
@@ -208,6 +214,7 @@ class OmniVLANavigationNode(Node):
     def autonomous_callback(self, msg: Bool) -> None:
         self.autonomous_flag = bool(msg.data)
         self.get_logger().info(f"Autonomous mode: {self.autonomous_flag}")
+        self.stop_hold.reset()  # 自律を入れ直したら前の停止を持ち越さない
         if not self.autonomous_flag and (self.stop_latched or self.cross_override):
             # 手動に切り替えたら保持・横断をやめる(人が動かすので)
             self.stop_latched = False
@@ -428,6 +435,9 @@ class OmniVLANavigationNode(Node):
             )
 
         waypoints, linear_vel, angular_vel = self.action_to_waypoints_and_cmd_vel(action_pred)
+        stop_pred = linear_vel == 0.0 and angular_vel == 0.0
+        if self.stop_hold.update(self.get_clock().now().nanoseconds * 1e-9, stop_pred) and not stop_pred:
+            linear_vel, angular_vel = 0.0, 0.0  # 進む予測だが，止まる予測を保っている間は止める
 
         self.publisher_path(waypoints)
         self.publisher_command_velocity(linear_vel, angular_vel)
