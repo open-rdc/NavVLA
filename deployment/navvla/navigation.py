@@ -8,7 +8,12 @@ import re
 import sys
 from pathlib import Path
 from typing import Tuple
+import time
 from ament_index_python.packages import get_package_share_directory
+
+# 起動が長いので段階ごとにログを出す(2026-11-28)。ノードができる前は rclpy のロガーが使えないので print
+_T0 = time.monotonic()
+print("[navigation] 起動 1/4: torch / CLIP / OmniVLA を import 中…", flush=True)
 
 import clip
 import cv2
@@ -33,6 +38,8 @@ from rclpy.utilities import remove_ros_args
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, Empty, Float32, Int32, String
 
+
+print(f"[navigation] 起動 1/4: import 完了 ({time.monotonic() - _T0:.1f}s)", flush=True)
 
 STOP_RE = re.compile(r"\bstop\b", re.I)  # 止まれの指示("Stop at the white line" など言い回しは自由)
 
@@ -68,6 +75,7 @@ class OmniVLANavigationNode(Node):
         self.crossed_next = None   # その区間の次の指示(推定が戻ったときもこちらを出す)
         self.cross_moving_sec = 0.0  # /cross の後に動いていた時間[s](止まって待っている間は数えない)
         self.prev_toponav_index = None
+        self.toponav_reset_pending = False  # /toponav_reset の直後は止まっていても 1 回推定する
         self.non_stop_since = None
         self.encoded_prompt = None
         self.package_share_dir = package_share_dir
@@ -76,14 +84,29 @@ class OmniVLANavigationNode(Node):
         self.preprocess_cfg = load_yaml(preprocess_config_path)
 
         self.init_params()
+        t = time.monotonic()
+        self.get_logger().info(f"起動 2/4: モデルと重みを読み込み中… ({self.nav_cfg.get('weights_path', '')})")
         self.init_model()
         self.init_model_modality()
+        self.get_logger().info(f"起動 2/4: モデル読み込み完了 ({time.monotonic() - t:.1f}s, device={self.device})")
+        t = time.monotonic()
+        if bool(self.nav_cfg.get("use_toponav", False)):
+            self.get_logger().info("起動 3/4: トポマップ(位置推定)を読み込み中…")
         self.init_toponav()
+        if self.toponav is not None:
+            self.get_logger().info(f"起動 3/4: トポマップ読み込み完了 ({time.monotonic() - t:.1f}s)")
+        else:
+            self.get_logger().info("起動 3/4: トポマップは使わない(use_toponav: false)")
+        self.first_image_logged = False
+        self.history_logged = False
+        self.first_path_logged = False
 
         self.image_sub = self.create_subscription(Image, "/image_raw", self.image_callback, 10)
         self.autonomous_sub = self.create_subscription(Bool, "/autonomous", self.autonomous_callback, 10)
         self.prompt_sub = self.create_subscription(String, "/prompt", self.prompt_callback, 10)
         self.cross_sub = self.create_subscription(Empty, "/cross", self.cross_callback, 10)
+        # 2026-11-28: コントローラのボタン(buttons[3])で位置推定をその場でやり直す
+        self.toponav_reset_sub = self.create_subscription(Empty, "/toponav_reset", self.toponav_reset_callback, 10)
         self.cmd_pub = self.create_publisher(Twist, "/cmd_vel", 10)
         self.path_pub = self.create_publisher(NavPath, "/path", 10)
         self.debug_image_pub = self.create_publisher(Image, "/debug_image", 10)
@@ -95,6 +118,9 @@ class OmniVLANavigationNode(Node):
         self.effective_prompt_pub = self.create_publisher(String, "/effective_prompt", 10)
 
         self.timer = self.create_timer(self.interval_ms / 1000.0, self.timer_callback)
+        self.get_logger().info(
+            f"起動 4/4: 準備完了 (起動から {time.monotonic() - _T0:.1f}s)。/image_raw と /autonomous を待っています"
+        )
 
     def init_params(self) -> None:
         self.context_size = self.nav_cfg.get("context_size", 5)
@@ -259,6 +285,18 @@ class OmniVLANavigationNode(Node):
             self.prompt_pub.publish(String(data=prompt))
         self.set_prompt(prompt)
 
+    def toponav_reset_callback(self, msg: Empty) -> None:
+        """位置推定をその場でやり直す。信念を捨て，次の画像で全ノードとの近さから推定し直す"""
+        if self.toponav is None:
+            self.get_logger().info("/toponav_reset ignored: use_toponav is false")
+            return
+        prev = self.toponav_index
+        self.toponav.reset()
+        self.toponav_index = None
+        self.prev_toponav_index = None  # 前の推定からの飛び越し判定(止まれの区間)をしない
+        self.toponav_reset_pending = True
+        self.get_logger().info(f"Toponav reset: node {prev} -> 次の画像で推定し直します")
+
     def prompt_callback(self, msg: String) -> None:
         if self.toponav is not None:
             return  # 指示はトポマップから決める(自分が流した /prompt も届くので無視する)
@@ -383,6 +421,9 @@ class OmniVLANavigationNode(Node):
         return self.latest_prompt
 
     def image_callback(self, msg: Image) -> None:
+        if not self.first_image_logged:
+            self.first_image_logged = True
+            self.get_logger().info(f"/image_raw を受信 ({msg.width}x{msg.height})")
         rgb = np.frombuffer(msg.data, dtype=np.uint8).reshape((int(msg.height), int(msg.width), 3))
         self.obs_image_bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         cv_image = image_to_cv2(msg, self.clip_size)
@@ -396,7 +437,8 @@ class OmniVLANavigationNode(Node):
         # 自律走行で止めている間は進めない(遷移モデルで信念が前に流れ、停止ノードを抜けて勝手に走り出さないように)
         stopped = self.autonomous_flag and self.last_linear_vel == 0.0
         self.check_cross_timeout()  # 止まっていて位置推定を進めない間も時間は見る
-        if self.toponav is not None and self.obs_image_bgr is not None and not stopped:
+        if self.toponav is not None and self.obs_image_bgr is not None and (not stopped or self.toponav_reset_pending):
+            self.toponav_reset_pending = False
             self.update_toponav()
         if self.encoded_prompt is not None:
             self.effective_prompt_pub.publish(String(data=self.encoded_prompt))
@@ -409,6 +451,10 @@ class OmniVLANavigationNode(Node):
         if len(self.frame_history) > history_len:
             self.frame_history.pop(0)
         if len(self.frame_history) < history_len:
+            if not self.history_logged:
+                self.history_logged = True
+                wait = (history_len - len(self.frame_history)) * self.interval_ms / 1000.0
+                self.get_logger().info(f"過去画像を集めています({history_len} 枚，あと約 {wait:.1f}s で /path を出し始めます)")
             return
         self.context_queue = self.frame_history[:: self.context_spacing]
 
@@ -441,6 +487,9 @@ class OmniVLANavigationNode(Node):
 
         self.publisher_path(waypoints)
         self.publisher_command_velocity(linear_vel, angular_vel)
+        if not self.first_path_logged:
+            self.first_path_logged = True
+            self.get_logger().info(f"最初の /path を出しました (v={linear_vel:.2f} m/s, w={angular_vel:+.2f} rad/s)")
 
 
     def publisher_path(self, waypoints: np.ndarray) -> None:
@@ -487,6 +536,20 @@ class OmniVLANavigationNode(Node):
         eps = 0.1
         # 予測点の間隔は context_spacing 周期。spacing 1 のときの 0.2 秒と同じ関係を保つ
         dt = (self.interval_ms / 1000.0) * self.context_spacing
+
+        # 2026-11-28: 選んだ点が eps 未満でも，経路がその先へ伸びていれば(stop_path_m を超えていれば)止めず，
+        # 経路でいちばん遠い点を目指す(速度はその点までの時間で割る)。11/28 の bag で，経路は 0.8〜2.7 m 先まで
+        # 伸びているのに 0.6 秒先の点が 0.08 m しかなく，ここで止まり続ける区間があった。
+        # 止まっている間の予測は止まった所から加速する形(横断歩道で /cross の後: 0.03,0.04,0.07,0.16,…,0.95 m)なので，
+        # 手前の点では 0.07 m/s にしかならず，止まっている限りずっとその形が出る。遠い点なら平均の速さ(0.2 m/s)で動き出す。
+        # 止まれの指示の間はしない(横断歩道前の止まる予測が 4.8 秒で 0.4〜1.0 m 進む形で，先読みすると止まらない)
+        if abs(dx) < eps and abs(dy) < eps and not self.is_stop(self.effective_prompt()):
+            dist = np.hypot(waypoints[:, 0], waypoints[:, 1]) * self.waypoint_spacing
+            k = int(np.argmax(dist))
+            if k > selected and dist[k] >= eps:
+                dx = float(waypoints[k][0]) * self.waypoint_spacing
+                dy = float(waypoints[k][1]) * self.waypoint_spacing
+                dt *= (k + 1) / (selected + 1)
 
         if abs(dx) < eps and abs(dy) < eps:
             linear_vel = 0.0
