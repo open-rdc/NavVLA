@@ -2,8 +2,12 @@
 # 2026-11-06: 止まる所を完全停止(zero_stop_m 0.3)にして学習し直した fisheye_tsukuba_v2_stop_omnivla の最良(epoch 10, H100 18989)に差し替え。
 # 検証用の周回で完全停止 横断歩道 73→100%・道路端 13→97%，止まれ以外の誤停止 0/2841，ボタンで渡る指示にすると 4 か所とも動き出す。
 # psi_mae_turn は 0.143→0.150。指示なしでも横断歩道の 71% で止まる(見た目でも止まる)。白線は未評価
-# 戻すときは前の重み: deployment/weights/omnivla-edge_fisheye_tsukuba_v2_e28.pth(つくばだけ epoch 28)
-weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v2_stop_e10.pth
+# 2026-11-28: 止まっている所にもずらしを入れた v3_final の epoch 8 に差し替え(根拠は vla-nav-experiments の EXPERIMENT_LOG 11/28)
+# 戻すときは前の重み: deployment/weights/omnivla-edge_fisheye_tsukuba_v2_stop_e10.pth(予備は v3_final_e4)
+# 比べるときは 1 行だけ有効にする(書き換えたら colcon build --packages-select navvla で install に反映)
+# weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v3_final_e8.pth   # 本命
+# weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v3_final_e4.pth  # 予備(次点)
+weights_path: deployment/weights/omnivla-edge_pretrained.pth                   # ファインチューニングなしの公開重み(HF NHirose/omnivla-edge)
 model_type: omnivla-edge
 context_size: 5
 len_traj_pred: 8
@@ -16,7 +20,11 @@ linear_max_vel: 1.0
 angular_max_vel: 1.0  # 2026-11-06: 0.5→1.0(本人)。navigation.py の clip も ±1.0
 # 2026-11-07: 予測は曲がっているのに実際の旋回は予測の約 0.2 倍だった(11/07 bag)。
 # ω=atan(dy/dx)/dt は弧に必要な値の半分(×2)、ロボットは指令 ω の約 0.57 倍しか回らない(×1.75) → 3.5。1.0 で従来どおり
-angular_gain: 3.5
+# 2026-11-28: 3.5→1.9。11/28 の bag で 0.6 秒後の向きが予測の 1.83 倍・1.2 秒後で 2.2 倍(曲がりすぎて戻す)。
+# 「1 点目の方位は弧で向きの半分(×2)」は成り立たず，このモデルでは方位≒予測の向き(0.93 倍)。足回りの 0.57 倍だけ補う(1/0.57≈1.75，実測で 3.5/1.83≈1.9)
+# 2026-11-28 午後: 1.9→1.5。1.9 の走行(135644)で 0.6 秒後 1.23 倍・1.2 秒後 1.49 倍とまだ曲がりすぎ，曲がり始めもパスより 0.2〜0.6 秒早い。
+# 3.5→1.9 で 1.83→1.23 だった関係から 0.6 秒後が 1.0 になるのは 1.4 前後。4.8 秒後はゲインによらずほぼ 1.0
+angular_gain: 1.5
 close_threshold: 1.0
 
 modality_id: 7
@@ -55,7 +63,10 @@ cross_max_sec: 20.0
 stop_distance: 0.0
 # 予測した経路の全点が今の位置からこの距離[m]以内なら止める。0 で無効。0.3 = 4.8 秒で 0.3 m(平均 0.06 m/s)以下のじわじわ進む経路を採用しない
 # つくばのオフライン評価(2026-11-05)では止まる場面の予測が 4.8 秒で 0.1〜0.3 m 進んでいた。学習の zero_stop_m(0.3)と同じ値
-stop_path_m: 0.3
+# 2026-11-28: 0.3→0.1(本人)。あわせて，0.6 秒先の点が 0.1 m 未満でも経路が先へ伸びていれば経路の端を目指すようにした(navigation.py)。
+# 横断歩道で /cross の後に 21 秒止まっていた所(経路 0.95 m)は 0.2 m/s で動き出す
+# 11/28 の bag で止まっていたフレーム 885→479(止まれの指示の間は従来どおり止める)
+stop_path_m: 0.1
 # 止まる予測を保つ(2026-11-26，navvla/stop_hold.py)。11/07 の実機で前に他のロボットがいる所の予測(4.8 秒先)が
 # 「止まる(0.04 m)」と「進む(約 4 m)」を 1 秒ほどで行き来し，止まりきらず減速するだけだった。
 # 止まる予測が出たら stop_hold_sec 秒は止め，進む予測が go_confirm_sec 秒以上続いたときだけ動き出す。0 で無効
