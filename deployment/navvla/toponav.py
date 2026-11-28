@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -68,16 +69,67 @@ class TopologicalNavigator:
         )
 
     @staticmethod
-    def _load_topomap(topomap_path: Path) -> List[TopologicalNode]:
+    def _cache_path(topomap_path: Path) -> Path:
+        return topomap_path.with_name(topomap_path.name + ".cache.npz")
+
+    @staticmethod
+    def _cache_key(topomap_path: Path) -> str:
+        st = topomap_path.stat()
+        return f"{st.st_size}:{st.st_mtime_ns}"
+
+    @classmethod
+    def _load_topomap(cls, topomap_path: Path) -> List[TopologicalNode]:
+        """トポマップを読む(2026-11-28)。
+
+        特徴量を YAML に数値で書いているので(つくばは 31 MB・2,430 ノード x 512 次元)，yaml.safe_load(Python 実装)で 65 秒，
+        C 実装(CSafeLoader)でも 20 秒かかる。初回に読んだ結果を topomap.yaml.cache.npz に保存し，次からはそれを読む。
+        YAML の大きさか更新時刻が変わったら読み直す。
+        """
         if not topomap_path.exists():
             raise FileNotFoundError(f"Topomap file not found: {topomap_path}")
 
-        with topomap_path.open("r", encoding="utf-8") as f:
-            topomap = yaml.safe_load(f) or {}
+        cache_path = cls._cache_path(topomap_path)
+        key = cls._cache_key(topomap_path)
+        if cache_path.exists():
+            try:
+                with np.load(cache_path, allow_pickle=False) as c:
+                    if str(c["key"]) == key:
+                        edges_all = json.loads(str(c["edges"]))
+                        return [
+                            TopologicalNode(
+                                node_id=int(i), image_name=str(img), feature=feat, edges=tuple(e), prompt=str(p)
+                            )
+                            for i, img, feat, e, p in zip(c["ids"], c["images"], c["features"], edges_all, c["prompts"])
+                        ]
+            except Exception:
+                pass  # 壊れたキャッシュは読み直して作り直す
 
+        loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+        with topomap_path.open("r", encoding="utf-8") as f:
+            topomap = yaml.load(f, Loader=loader) or {}
+        nodes = cls._parse_nodes(topomap)
+
+        try:
+            tmp = cache_path.with_name(cache_path.name + ".tmp.npz")
+            np.savez(
+                tmp,
+                key=np.array(key),
+                ids=np.array([n.node_id for n in nodes], dtype=np.int64),
+                images=np.array([n.image_name for n in nodes]),
+                prompts=np.array([n.prompt for n in nodes]),
+                features=np.stack([n.feature for n in nodes]).astype(np.float32),
+                edges=np.array(json.dumps([list(n.edges) for n in nodes])),
+            )
+            tmp.replace(cache_path)
+        except OSError:
+            pass  # 書けない場所でも動きは同じ(毎回 YAML を読むだけ)
+        return nodes
+
+    @staticmethod
+    def _parse_nodes(topomap: dict) -> List[TopologicalNode]:
         raw_nodes = topomap.get("nodes", [])
         if not raw_nodes:
-            raise ValueError(f"No nodes found in topomap: {topomap_path}")
+            raise ValueError("No nodes found in topomap")
 
         nodes = []
         for raw_node in raw_nodes:
