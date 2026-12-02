@@ -39,7 +39,7 @@ def test_visual_gyro_rejects_bad_dt_and_washed():
 
 def test_strip_of_resizes():
     im = np.zeros((240, 320, 3), np.uint8)
-    assert strip_of(im).shape == (80, 640)
+    assert strip_of(im).shape == (80, 320)
 
 
 def test_wheel_priority_slows_down_only_when_needed():
@@ -83,3 +83,12 @@ def test_integral_and_output_are_clipped():
         _, w = c.step(1.0, 0.9, -5.0, 0.2)
     assert c.i == pytest.approx(0.3)
     assert w == pytest.approx(1.0)
+
+
+def test_visual_gyro_does_not_modify_strips():
+    """位相相関が入力を書き換えない(OpenCV は大きさによって窓を掛けて書き換える)"""
+    a = textured_strip(3); b = textured_strip(4)
+    a0, b0 = a.copy(), b.copy()
+    g = VisualGyro()
+    g.update(0.0, a); g.update(0.2, b)
+    assert np.array_equal(a, a0) and np.array_equal(b, b0)

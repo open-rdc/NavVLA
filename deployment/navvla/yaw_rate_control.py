@@ -10,7 +10,7 @@
      I 項が傾斜の一定の流れと回り不足の定常分を，P 項が曲がり中の遅れを受け持つ。
      ゲインは Kp 0.5・Ki 1.0(実走行の再生試験で，回る割合 0.6〜1.0・遅れ 0.1〜0.35 秒のどれでも安定。
      Kp 1.0 は割合 0.85 以上で振動する。遅れ合わせ・スミス予測・外乱オブザーバ・速いループ・場所ごとの先回りはこれを上回らなかった)
-回る速さは，画像の帯(行 170〜250，640 幅に直した白黒)を前回の帯と位相相関して横ずれから出す(左を向くと景色は右へずれる)。
+回る速さは，画像の帯(640x480 に直した白黒の中央 320 列・行 190〜270)を前回の帯と位相相関して横ずれから出す(左を向くと景色は右へずれる)。
 """
 from __future__ import annotations
 
@@ -20,9 +20,12 @@ from typing import Optional, Tuple
 import cv2
 import numpy as np
 
-STRIP_ROWS = (170, 250)  # 640x480 のときの行
+# 640x480 のときの帯。中央 320 列・行 190〜270(全幅・行 170〜250 より誤差の 90% 値 1.67→1.37°/s，5 秒続く偏り 1.22→0.64°/s。
+# 端は前へ進むときの景色の流れが大きく，景色が左右で違うと回転に読まれる)
+STRIP_ROWS = (190, 270)
+STRIP_COLS = (160, 480)
 STRIP_W, STRIP_H = 640, 480
-# 横ずれ 1 px あたりの向き[rad]。LIO の回る速さに当てはめた値(11/29 の 5 本，0.2 秒間隔で傾き 1.00±0.03)。
+# 横ずれ 1 px あたりの向き[rad]。LIO の回る速さに当てはめた値(11/29 の 3 本，上の帯で 1.320〜1.325)。
 # LIO が壊れた区間の経路を埋めるのに使った 1.575/365 は位置の誤差で決めた値で，回る速さとしては 17% 大きい
 RAD_PER_PX = 1.32 / 365.0
 
@@ -31,7 +34,7 @@ def strip_of(image_bgr: np.ndarray) -> np.ndarray:
     """画像から向きを測る帯を切り出す(640x480 以外は 640x480 に直してから)。float32 の白黒"""
     if image_bgr.shape[1] != STRIP_W or image_bgr.shape[0] != STRIP_H:
         image_bgr = cv2.resize(image_bgr, (STRIP_W, STRIP_H), interpolation=cv2.INTER_AREA)
-    g = cv2.cvtColor(image_bgr[STRIP_ROWS[0]:STRIP_ROWS[1]], cv2.COLOR_BGR2GRAY)
+    g = cv2.cvtColor(image_bgr[STRIP_ROWS[0]:STRIP_ROWS[1], STRIP_COLS[0]:STRIP_COLS[1]], cv2.COLOR_BGR2GRAY)
     return g.astype(np.float32)
 
 
@@ -63,7 +66,9 @@ class VisualGyro:
             return None
         if self.win is None or self.win.shape != strip.shape:
             self.win = cv2.createHanningWindow((strip.shape[1], strip.shape[0]), cv2.CV_32F)
-        (du, _dv), resp = cv2.phaseCorrelate(prev[1], strip, self.win)
+        # phaseCorrelate は大きさが FFT 向き(640x80 など)のとき，渡した配列に窓を掛けて書き換える。
+        # 次の周期に同じ帯をもう一度使うので，必ず複製を渡す(書き換えられると前の帯だけ窓が 2 回掛かる)
+        (du, _dv), resp = cv2.phaseCorrelate(prev[1].copy(), strip.copy(), self.win)
         self.last_resp = float(resp)
         if resp < self.min_resp:
             return None
