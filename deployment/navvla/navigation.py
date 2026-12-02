@@ -29,6 +29,7 @@ from .preprocess import build_mask, build_omnivla_edge_inputs, image_to_cv2, loa
 from .stop_hold import StopHold
 from .toponav import TopologicalNavigator
 from .travel_meter import TravelMeter
+from .yaw_rate_control import VisualGyro, YawRateController, strip_of
 from .visualize import render_debug_image, to_image_msg
 
 import rclpy
@@ -59,6 +60,7 @@ class OmniVLANavigationNode(Node):
         self.frame_history = []
         self.obs_image = None
         self.obs_image_bgr = None
+        self.obs_image_stamp = None  # 画像のヘッダの時刻[s](カメラで回る速さを測るのに使う)
         self.last_linear_vel = None
         # 止まれ: 自律走行中に止まれの指示("stop" を含む指示)が一度出たら /cross までその指示を保持する
         # (停止ノードは見た目がほぼ同じで、止まりきる前に位置推定が区間を抜けると走り抜けてしまうため)。
@@ -132,6 +134,23 @@ class OmniVLANavigationNode(Node):
         # 予測点への方位角から出した角速度に掛ける倍率。1.0 で従来どおり。
         # 方位角 θ の点を弧で通るには向きが 2θ 変わる(×2)、ロボットは指令 ω の約 0.57 倍しか回らない(11/07 bag)
         self.angular_gain = float(self.nav_cfg.get("angular_gain", 1.0))
+        # 2026-12-02: ω をモデルが出した点の向きの変化から出す(向きの変化 / その点までの時間)。true のとき angular_gain は使わない。
+        # 方位から出す式は，学習の位置(LIO のセンサー)が車軸より前にあって回ると横へ振られるため，
+        # 必要な向きの変化に対して 0.15〜0.4 m/s で 3 倍，1 m/s で 1.5 倍の ω を出していた(11/29 の手動の周回，EXPERIMENT_LOG)
+        self.omega_from_heading = bool(self.nav_cfg.get("omega_from_heading", False))
+        # 2026-12-02: ω 優先の減速＋カメラで測った回る速さの PI(yaw_rate_control.py)。false で従来どおり
+        self.yaw_ctrl = None
+        if bool(self.nav_cfg.get("yaw_ctrl_enable", False)):
+            self.yaw_ctrl = YawRateController(
+                kp=float(self.nav_cfg.get("yaw_ctrl_kp", 1.0)),
+                ki=float(self.nav_cfg.get("yaw_ctrl_ki", 0.5)),
+                i_max=float(self.nav_cfg.get("yaw_ctrl_i_max", 0.3)),
+                err_max=math.radians(float(self.nav_cfg.get("yaw_ctrl_err_max_deg", 15.0))),
+                wheel_max=float(self.nav_cfg.get("yaw_ctrl_wheel_max", 0.98)),
+                tread=float(self.nav_cfg.get("yaw_ctrl_tread", 0.4615)),
+                w_max=float(self.nav_cfg.get("angular_max_vel", 1.0)),
+            )
+            self.visual_gyro = VisualGyro(min_resp=float(self.nav_cfg.get("yaw_ctrl_min_resp", 0.2)))
         self.path_frame_id = self.nav_cfg.get("path_frame_id", "base_link")
         self.modality_id = self.nav_cfg.get("modality_id", 3)
         self.interval_ms = self.nav_cfg.get("interval_ms", 100)
@@ -242,6 +261,9 @@ class OmniVLANavigationNode(Node):
         self.autonomous_flag = bool(msg.data)
         self.get_logger().info(f"Autonomous mode: {self.autonomous_flag}")
         self.stop_hold.reset()  # 自律を入れ直したら前の停止を持ち越さない
+        if self.yaw_ctrl is not None:  # 回る速さの制御のためた分・前の画像も持ち越さない
+            self.yaw_ctrl.reset()
+            self.visual_gyro.reset()
         if not self.autonomous_flag and (self.stop_latched or self.cross_override):
             # 手動に切り替えたら保持・横断をやめる(人が動かすので)
             self.stop_latched = False
@@ -440,6 +462,7 @@ class OmniVLANavigationNode(Node):
             self.get_logger().info(f"/image_raw を受信 ({msg.width}x{msg.height})")
         rgb = np.frombuffer(msg.data, dtype=np.uint8).reshape((int(msg.height), int(msg.width), 3))
         self.obs_image_bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        self.obs_image_stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         cv_image = image_to_cv2(msg, self.clip_size)
         self.obs_image = PILImage.fromarray(cv_image[:, :, ::-1])
         debug_img = render_debug_image(cv_image, self.effective_prompt())
@@ -499,12 +522,28 @@ class OmniVLANavigationNode(Node):
         if self.stop_hold.update(self.get_clock().now().nanoseconds * 1e-9, stop_pred) and not stop_pred:
             linear_vel, angular_vel = 0.0, 0.0  # 進む予測だが，止まる予測を保っている間は止める
 
+        if self.yaw_ctrl is not None:
+            linear_vel, angular_vel = self.apply_yaw_ctrl(linear_vel, angular_vel)
+
         self.publisher_path(waypoints)
         self.publisher_command_velocity(linear_vel, angular_vel)
         if not self.first_path_logged:
             self.first_path_logged = True
             self.get_logger().info(f"最初の /path を出しました (v={linear_vel:.2f} m/s, w={angular_vel:+.2f} rad/s)")
 
+
+    def measure_yaw_rate(self):
+        """カメラ画像の帯の横ずれから，前回の周期からの回る速さ[rad/s]を出す(測れないときは None)"""
+        if self.yaw_ctrl is None or self.obs_image_bgr is None or self.obs_image_stamp is None:
+            return None
+        return self.visual_gyro.update(self.obs_image_stamp, strip_of(self.obs_image_bgr))
+
+    def apply_yaw_ctrl(self, linear_vel: float, angular_vel: float) -> Tuple[float, float]:
+        w_meas = self.measure_yaw_rate()
+        if linear_vel == 0.0 and angular_vel == 0.0:
+            self.yaw_ctrl.reset()  # 止まる予測: そのまま止める
+            return 0.0, 0.0
+        return self.yaw_ctrl.step(linear_vel, angular_vel, w_meas, self.interval_ms / 1000.0)
 
     def publisher_path(self, waypoints: np.ndarray) -> None:
         msg = NavPath()
@@ -539,6 +578,7 @@ class OmniVLANavigationNode(Node):
         selected = max(0, min(self.waypoint_select, waypoints.shape[0] - 1))
 
         dx, dy, hx, hy = [float(v) for v in waypoints[selected]]
+        dt_point = None  # 選んだ点までの時間(向きから ω を出すとき)
         dx *= self.waypoint_spacing
         dy *= self.waypoint_spacing
 
@@ -563,9 +603,14 @@ class OmniVLANavigationNode(Node):
             if k > selected and dist[k] >= eps:
                 dx = float(waypoints[k][0]) * self.waypoint_spacing
                 dy = float(waypoints[k][1]) * self.waypoint_spacing
+                hx, hy = float(waypoints[k][2]), float(waypoints[k][3])
                 dt *= (k + 1) / (selected + 1)
 
-        if abs(dx) < eps and abs(dy) < eps:
+        if self.omega_from_heading and not (abs(dx) < eps and abs(dy) < eps):
+            # 剛体の回転はどの点で見ても同じなので，予測した向きの変化をその点までの時間で割ればよい(倍率なし)
+            linear_vel = max(dx, 0.0) / dt
+            angular_vel = math.atan2(hy, hx) / dt
+        elif abs(dx) < eps and abs(dy) < eps:
             linear_vel = 0.0
             angular_vel = 0.0
         elif abs(dx) < eps:

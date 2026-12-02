@@ -25,6 +25,20 @@ angular_max_vel: 1.0  # 2026-11-06: 0.5→1.0(本人)。navigation.py の clip �
 # 2026-11-28 午後: 1.9→1.5。1.9 の走行(135644)で 0.6 秒後 1.23 倍・1.2 秒後 1.49 倍とまだ曲がりすぎ，曲がり始めもパスより 0.2〜0.6 秒早い。
 # 3.5→1.9 で 1.83→1.23 だった関係から 0.6 秒後が 1.0 になるのは 1.4 前後。4.8 秒後はゲインによらずほぼ 1.0
 angular_gain: 1.5
+# 2026-12-02: ω をモデルが出した点の向きの変化 / その点までの時間 から出す(true のとき angular_gain は使わない)。
+# 方位から出す式は 0.15〜0.4 m/s で必要な向きの 3 倍，1 m/s で 1.5 倍の ω を出す(学習の位置のセンサーが車軸より前)。
+# 1 m/s で半分しか回らない(外輪の頭打ち)のと釣り合っていただけなので，yaw_ctrl_enable と一緒に入れる
+omega_from_heading: false
+# 2026-12-02: ω 優先の減速(外輪の指令 v+|ω|T/2 を yaw_ctrl_wheel_max 以下に。ドライバの linear_max.vel 1.0 で頭打ちになる)と，
+# カメラ画像の帯の横ずれで測った回る速さの PI(傾斜で流される分と回り不足を打ち消す)。模擬で Kp 2 は振動，Ki 2.5 以上も危ない
+yaw_ctrl_enable: false
+yaw_ctrl_kp: 1.0
+yaw_ctrl_ki: 0.5
+yaw_ctrl_i_max: 0.3          # I 項の上限[rad/s]
+yaw_ctrl_err_max_deg: 15.0   # 1 回に積む誤差の上限[°/s](画像の測り違いに引っ張られない)
+yaw_ctrl_wheel_max: 0.98     # 外輪の指令の上限[m/s]。0 で減速しない
+yaw_ctrl_tread: 0.4615       # 左右の車輪の間隔[m](icart_driver の ypspur.param の TREAD)
+yaw_ctrl_min_resp: 0.2       # 位相相関の応答がこれ未満なら測れないとする
 close_threshold: 1.0
 
 modality_id: 7

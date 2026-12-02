@@ -1,0 +1,101 @@
+"""カメラだけで回る速さを測り，傾斜で流される分と車輪の頭打ちを補う(2026-12-02)。
+
+背景(vla-nav-experiments の EXPERIMENT_LOG，2026-12-02):
+  - つくばのスタート直後の道は左へ傾いていて，右へ 6〜9°/s 当て続けてやっと直進する
+  - 指令の約半分しか回らない主因は外輪の頭打ち(ドライバの linear_max.vel 1.0 で，v+|ω|T/2 が 1.0 を超えた分が切られる)。
+    頭打ちが無ければ回る割合はほぼ一定(約 0.70)
+対策(どれも設定で切れる。指令に倍率を掛ける補正は使わない方針(本人 2026-12-02)):
+  1. ω 優先の減速: 外輪の指令 v+|ω|T/2 が wheel_max を超えないよう v を下げる(頭打ちを起こさない)
+  2. 回る速さの PI 制御: カメラで測った回る速さと目標の差に P 項と I 項を掛けて足す。
+     I 項が傾斜の一定の流れと回り不足の定常分を，P 項が曲がり中の遅れを受け持つ
+回る速さは，画像の帯(行 170〜250，640 幅に直した白黒)を前回の帯と位相相関して横ずれから出す(左を向くと景色は右へずれる)。
+"""
+from __future__ import annotations
+
+import math
+from typing import Optional, Tuple
+
+import cv2
+import numpy as np
+
+STRIP_ROWS = (170, 250)  # 640x480 のときの行
+STRIP_W, STRIP_H = 640, 480
+RAD_PER_PX = 1.575 / 365.0  # 解析で LIO に当てはめた係数(EXPERIMENT_LOG 32)
+
+
+def strip_of(image_bgr: np.ndarray) -> np.ndarray:
+    """画像から向きを測る帯を切り出す(640x480 以外は 640x480 に直してから)。float32 の白黒"""
+    if image_bgr.shape[1] != STRIP_W or image_bgr.shape[0] != STRIP_H:
+        image_bgr = cv2.resize(image_bgr, (STRIP_W, STRIP_H), interpolation=cv2.INTER_AREA)
+    g = cv2.cvtColor(image_bgr[STRIP_ROWS[0]:STRIP_ROWS[1]], cv2.COLOR_BGR2GRAY)
+    return g.astype(np.float32)
+
+
+def washed(strip: np.ndarray) -> bool:
+    """白飛び(一様に 203 前後)。convert_1129.py と同じ判定"""
+    return bool((np.abs(strip - 203.0) <= 6).mean() > 0.6)
+
+
+class VisualGyro:
+    """前回の帯との位相相関で回る速さ[rad/s，左が正]を出す。測れないときは None"""
+
+    def __init__(self, min_resp: float = 0.2, min_dt: float = 0.1, max_dt: float = 0.5):
+        self.min_resp, self.min_dt, self.max_dt = min_resp, min_dt, max_dt
+        self.prev: Optional[Tuple[float, np.ndarray]] = None
+        self.win: Optional[np.ndarray] = None
+        self.last_resp = 0.0
+
+    def reset(self) -> None:
+        self.prev = None
+
+    def update(self, t: float, strip: np.ndarray) -> Optional[float]:
+        prev, self.prev = self.prev, (t, strip)
+        if prev is None:
+            return None
+        dt = t - prev[0]
+        if not (self.min_dt <= dt <= self.max_dt) or prev[1].shape != strip.shape:
+            return None
+        if washed(prev[1]) or washed(strip):
+            return None
+        if self.win is None or self.win.shape != strip.shape:
+            self.win = cv2.createHanningWindow((strip.shape[1], strip.shape[0]), cv2.CV_32F)
+        (du, _dv), resp = cv2.phaseCorrelate(prev[1], strip, self.win)
+        self.last_resp = float(resp)
+        if resp < self.min_resp:
+            return None
+        return du * RAD_PER_PX / dt
+
+
+class YawRateController:
+    """モデルの (v, ω) を，ω 優先の減速と回る速さの PI 制御で直して送る値にする"""
+
+    def __init__(self, kp: float = 0.5, ki: float = 0.5, i_max: float = 0.3,
+                 err_max: float = math.radians(15.0), wheel_max: float = 0.98, tread: float = 0.4615,
+                 w_max: float = 1.0, stop_v: float = 0.05):
+        self.kp, self.ki, self.i_max, self.err_max = kp, ki, i_max, err_max
+        self.wheel_max, self.tread, self.w_max, self.stop_v = wheel_max, tread, w_max, stop_v
+        self.i = 0.0
+        self.p = 0.0
+        self.w_ref_prev: Optional[float] = None  # 前回の目標(測った回る速さは前回の周期の動き)
+
+    def reset(self) -> None:
+        self.i = 0.0
+        self.p = 0.0
+        self.w_ref_prev = None
+
+    def step(self, v: float, w: float, w_meas: Optional[float], dt: float) -> Tuple[float, float]:
+        """v, w: モデルからの目標。w_meas: カメラで測った直前の周期の回る速さ(None は測れない)。dt: 周期[s]"""
+        if v < self.stop_v:  # 止まっている・その場で回る間は積まず，ためた分も捨てる(止まる→動き出しで残さない)
+            self.reset()
+            return v, max(-self.w_max, min(self.w_max, w))
+        if w_meas is not None and self.w_ref_prev is not None:
+            e = max(-self.err_max, min(self.err_max, self.w_ref_prev - w_meas))
+            self.i = max(-self.i_max, min(self.i_max, self.i + self.ki * e * dt))
+            self.p = self.kp * e
+        else:
+            self.p = 0.0  # 測れないときは P を足さない(I はためた分を保つ)
+        self.w_ref_prev = w
+        u = max(-self.w_max, min(self.w_max, w + self.p + self.i))
+        if self.wheel_max > 0:
+            v = max(0.0, min(v, self.wheel_max - abs(u) * self.tread / 2.0))
+        return v, u
