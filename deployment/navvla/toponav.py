@@ -191,7 +191,14 @@ class TopologicalNavigator:
         self.belief = np.exp(-self.lambda1 * dists)
         self.belief /= self.belief.sum()
 
-    def _update_belief(self, query_feature: np.ndarray) -> None:
+    def _update_belief(self, query_feature: np.ndarray, advance: bool = True) -> None:
+        if advance:
+            self._predict()
+        # ===== Measurement ステップ：観測尤度でベイズ更新 =====
+        self.belief *= self._observation_likelihood(query_feature)
+        self.belief /= self.belief.sum()
+
+    def _predict(self) -> None:
         # ===== Prediction ステップ：遷移モデルで信念を前進方向に伝播 =====
         if self.window_lower < 0:
             conv_ind_l = abs(self.window_lower)
@@ -208,17 +215,19 @@ class TopologicalNavigator:
         if self.window_lower > 0:
             self.belief[: self.window_lower] = 0.0
 
-        # ===== Measurement ステップ：観測尤度でベイズ更新 =====
-        self.belief *= self._observation_likelihood(query_feature)
-        self.belief /= self.belief.sum()
+    def estimate_current_node(self, image_bgr: np.ndarray, advance: bool = True) -> Tuple[int, float]:
+        """画像から今のノードを推定する。advance=False なら信念を前へ進めず(予測を飛ばし)観測だけで更新する。
 
-    def estimate_current_node(self, image_bgr: np.ndarray) -> Tuple[int, float]:
+        2026-12-02: 予測は 1 回ごとに「とどまる/1 ノード進む」を半々にするので，動いていなくても毎秒 5 ノード進める。
+        屋根付きの道のように見分けにくい所で推定がロボットより先へ進む(11/29 の実機で 2 秒に 0.6 m しか
+        進まないのに 12 ノード先へ)。呼ぶ側が進んだ距離で advance を決める(navigation.py の toponav_advance_m)。
+        """
         query_feature = self.extract_feature(image_bgr)
 
         if self.belief is None:
             self._initialize_belief(query_feature)
         else:
-            self._update_belief(query_feature)
+            self._update_belief(query_feature, advance)
 
         best_index = int(np.argmax(self.belief))
         return best_index, self._windowed_mass(best_index)

@@ -87,6 +87,11 @@ toponav_window_lower: 0
 toponav_window_upper: 2
 toponav_window_radius: 2
 toponav_min_score: 0.4      # ピーク±2ノードの確率の和がこれ未満なら指示を変えない
+# 位置推定を前へ進めるのは前に進めてから何 m 進んだ更新だけか(観測は毎回)。0 で従来どおり毎回(0.2 秒ごとに 1 ノードまで)。
+# 進んだ距離は /cmd_vel × cmd_distance_scale の積分。11/29 の屋根付きの道で推定が先走った対策(2026-12-02，
+# vla-nav-experiments EXPERIMENT_LOG 33: 屋根の終わりに入る早さ +5〜+19 m → ±4.7 m，過去の周回の止まれ 36/38 → 38/38)
+toponav_advance_m: 0.25
+cmd_distance_scale: 0.935
 # 観測の尤度の鋭さ(既定 5)。つくばの 1 周の地図で，地図に使っていない周回を流して決めた(2026-11-05，vla-nav-experiments の tune_toponav.py)。
 # 道順が地図と同じ 5 周回で 5→12: 3 ノード以内 67→78%，地図の止まれの所で止まったとき止まれが出る 32→36/38。窓 [0,3)・[-1,2) は悪い，min_score はほぼ効かない
 toponav_delta: 12.0

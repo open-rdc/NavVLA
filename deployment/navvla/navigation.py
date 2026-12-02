@@ -28,6 +28,7 @@ from OmniVLA.inference.utils_policy import (
 from .preprocess import build_mask, build_omnivla_edge_inputs, image_to_cv2, load_yaml
 from .stop_hold import StopHold
 from .toponav import TopologicalNavigator
+from .travel_meter import TravelMeter
 from .visualize import render_debug_image, to_image_msg
 
 import rclpy
@@ -269,10 +270,23 @@ class OmniVLANavigationNode(Node):
             window_radius=int(self.nav_cfg.get("toponav_window_radius", 2)),
         )
         self.toponav_min_score = float(self.nav_cfg.get("toponav_min_score", 0.4))
-        self.get_logger().info(f"Toponav loaded: nodes={len(self.toponav.nodes)}")
+        # 2026-12-02: 位置推定を前へ進めるのは，前に進めてから toponav_advance_m 以上進んだ更新だけにする(観測は毎回)。
+        # 0 なら従来どおり毎回進める。進んだ距離は /cmd_vel(自律でも手動でも出ている)の積分。
+        # 11/29 の実機で屋根付きの道の人の列で推定だけ 12 ノード先へ進み「Turn left and stop」が早く出た対策。
+        # オフライン評価(vla-nav-experiments EXPERIMENT_LOG 33)で 0.25 を選んだ。
+        self.toponav_advance_m = float(self.nav_cfg.get("toponav_advance_m", 0.0))
+        self.travel = TravelMeter(scale=float(self.nav_cfg.get("cmd_distance_scale", 0.935)))
+        self.cmd_sub = self.create_subscription(Twist, "/cmd_vel", self.cmd_vel_callback, 10)
+        self.get_logger().info(
+            f"Toponav loaded: nodes={len(self.toponav.nodes)}, advance every {self.toponav_advance_m:.2f} m"
+            + (" (従来どおり毎回)" if self.toponav_advance_m <= 0 else ""))
+
+    def cmd_vel_callback(self, msg: Twist) -> None:
+        self.travel.on_cmd(self.get_clock().now().nanoseconds * 1e-9, msg.linear.x)
 
     def update_toponav(self) -> None:
-        index, score = self.toponav.estimate_current_node(self.obs_image_bgr)
+        index, score = self.toponav.estimate_current_node(
+            self.obs_image_bgr, advance=self.travel.take(self.toponav_advance_m))
         self.toponav_node_pub.publish(Int32(data=int(index)))
         self.toponav_score_pub.publish(Float32(data=float(score)))
         if score < self.toponav_min_score:
