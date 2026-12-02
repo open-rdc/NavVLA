@@ -30,10 +30,11 @@ angular_gain: 1.5
 # 1 m/s で半分しか回らない(外輪の頭打ち)のと釣り合っていただけなので，yaw_ctrl_enable と一緒に入れる
 omega_from_heading: false
 # 2026-12-02: ω 優先の減速(外輪の指令 v+|ω|T/2 を yaw_ctrl_wheel_max 以下に。ドライバの linear_max.vel 1.0 で頭打ちになる)と，
-# カメラ画像の帯の横ずれで測った回る速さの PI(傾斜で流される分と回り不足を打ち消す)。模擬で Kp 2 は振動，Ki 2.5 以上も危ない
+# カメラ画像の帯の横ずれで測った回る速さの PI(傾斜で流される分と回り不足を打ち消す)。
+# Kp 0.5・Ki 1.0: 実走行の再生試験で，回る割合 0.6〜1.0・遅れ 0.1〜0.35 秒のどれでも安定(Kp 1.0 は割合 0.85 以上で振動，Ki 3 は遅れが大きいと悪化)
 yaw_ctrl_enable: false
-yaw_ctrl_kp: 1.0
-yaw_ctrl_ki: 0.5
+yaw_ctrl_kp: 0.5
+yaw_ctrl_ki: 1.0
 yaw_ctrl_i_max: 0.3          # I 項の上限[rad/s]
 yaw_ctrl_err_max_deg: 15.0   # 1 回に積む誤差の上限[°/s](画像の測り違いに引っ張られない)
 yaw_ctrl_wheel_max: 0.98     # 外輪の指令の上限[m/s]。0 で減速しない

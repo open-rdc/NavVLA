@@ -7,7 +7,9 @@
 対策(どれも設定で切れる。指令に倍率を掛ける補正は使わない方針(本人 2026-12-02)):
   1. ω 優先の減速: 外輪の指令 v+|ω|T/2 が wheel_max を超えないよう v を下げる(頭打ちを起こさない)
   2. 回る速さの PI 制御: カメラで測った回る速さと目標の差に P 項と I 項を掛けて足す。
-     I 項が傾斜の一定の流れと回り不足の定常分を，P 項が曲がり中の遅れを受け持つ
+     I 項が傾斜の一定の流れと回り不足の定常分を，P 項が曲がり中の遅れを受け持つ。
+     ゲインは Kp 0.5・Ki 1.0(実走行の再生試験で，回る割合 0.6〜1.0・遅れ 0.1〜0.35 秒のどれでも安定。
+     Kp 1.0 は割合 0.85 以上で振動する。遅れ合わせ・スミス予測・外乱オブザーバ・速いループ・場所ごとの先回りはこれを上回らなかった)
 回る速さは，画像の帯(行 170〜250，640 幅に直した白黒)を前回の帯と位相相関して横ずれから出す(左を向くと景色は右へずれる)。
 """
 from __future__ import annotations
@@ -20,7 +22,9 @@ import numpy as np
 
 STRIP_ROWS = (170, 250)  # 640x480 のときの行
 STRIP_W, STRIP_H = 640, 480
-RAD_PER_PX = 1.575 / 365.0  # 解析で LIO に当てはめた係数(EXPERIMENT_LOG 32)
+# 横ずれ 1 px あたりの向き[rad]。LIO の回る速さに当てはめた値(11/29 の 5 本，0.2 秒間隔で傾き 1.00±0.03)。
+# LIO が壊れた区間の経路を埋めるのに使った 1.575/365 は位置の誤差で決めた値で，回る速さとしては 17% 大きい
+RAD_PER_PX = 1.32 / 365.0
 
 
 def strip_of(image_bgr: np.ndarray) -> np.ndarray:
@@ -69,7 +73,7 @@ class VisualGyro:
 class YawRateController:
     """モデルの (v, ω) を，ω 優先の減速と回る速さの PI 制御で直して送る値にする"""
 
-    def __init__(self, kp: float = 0.5, ki: float = 0.5, i_max: float = 0.3,
+    def __init__(self, kp: float = 0.5, ki: float = 1.0, i_max: float = 0.3,
                  err_max: float = math.radians(15.0), wheel_max: float = 0.98, tread: float = 0.4615,
                  w_max: float = 1.0, stop_v: float = 0.05):
         self.kp, self.ki, self.i_max, self.err_max = kp, ki, i_max, err_max

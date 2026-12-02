@@ -142,8 +142,8 @@ class OmniVLANavigationNode(Node):
         self.yaw_ctrl = None
         if bool(self.nav_cfg.get("yaw_ctrl_enable", False)):
             self.yaw_ctrl = YawRateController(
-                kp=float(self.nav_cfg.get("yaw_ctrl_kp", 1.0)),
-                ki=float(self.nav_cfg.get("yaw_ctrl_ki", 0.5)),
+                kp=float(self.nav_cfg.get("yaw_ctrl_kp", 0.5)),
+                ki=float(self.nav_cfg.get("yaw_ctrl_ki", 1.0)),
                 i_max=float(self.nav_cfg.get("yaw_ctrl_i_max", 0.3)),
                 err_max=math.radians(float(self.nav_cfg.get("yaw_ctrl_err_max_deg", 15.0))),
                 wheel_max=float(self.nav_cfg.get("yaw_ctrl_wheel_max", 0.98)),
