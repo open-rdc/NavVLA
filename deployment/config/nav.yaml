@@ -5,9 +5,13 @@
 # 2026-11-28: 止まっている所にもずらしを入れた v3_final の epoch 8 に差し替え(根拠は vla-nav-experiments の EXPERIMENT_LOG 11/28)
 # 戻すときは前の重み: deployment/weights/omnivla-edge_fisheye_tsukuba_v2_stop_e10.pth(予備は v3_final_e4)
 # 比べるときは 1 行だけ有効にする(書き換えたら colcon build --packages-select navvla で install に反映)
-# weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v3_final_e8.pth   # 本命
+# 2026-11-29: 蛇行を減らすため向きのずらしを減らした v3_yawkeep050 の epoch 6 に差し替え(根拠は EXPERIMENT_LOG 11/29，md5 28e95bf0…)
+#   横断歩道で止まり切れない・前に詰め過ぎるなら v3_final_e8 に戻す
+# weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v3_yawkeep050_e6.pth  # 本命(11/29)
+# weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v3_final_e8.pth   # 予備(11/28 の本命)
 # weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v3_final_e4.pth  # 予備(次点)
-weights_path: deployment/weights/omnivla-edge_pretrained.pth                   # ファインチューニングなしの公開重み(HF NHirose/omnivla-edge)
+# weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v2_stop_e10.pth  # 11/06〜の重み
+weights_path: deployment/weights/omnivla-edge_pretrained.pth                   # ファインチューニングなしの公開重み(HF NHirose/omnivla-edge)  # 11/29 比べるため有効
 model_type: omnivla-edge
 context_size: 5
 len_traj_pred: 8
@@ -24,7 +28,12 @@ angular_max_vel: 1.0  # 2026-11-06: 0.5→1.0(本人)。navigation.py の clip �
 # 「1 点目の方位は弧で向きの半分(×2)」は成り立たず，このモデルでは方位≒予測の向き(0.93 倍)。足回りの 0.57 倍だけ補う(1/0.57≈1.75，実測で 3.5/1.83≈1.9)
 # 2026-11-28 午後: 1.9→1.5。1.9 の走行(135644)で 0.6 秒後 1.23 倍・1.2 秒後 1.49 倍とまだ曲がりすぎ，曲がり始めもパスより 0.2〜0.6 秒早い。
 # 3.5→1.9 で 1.83→1.23 だった関係から 0.6 秒後が 1.0 になるのは 1.4 前後。4.8 秒後はゲインによらずほぼ 1.0
-angular_gain: 1.5
+#   (11/28 午後の「1.9 でも曲がりすぎ」は 1.5 秒遅れたオドメトリで測っていた。遅れを戻すと 1.5 は 0.6 秒後 0.62・1.2 秒後 0.79 倍で曲がり不足)
+# 2026-11-29: 1.5→1.8。v3_yawkeep050_e6 の走行(tsukuba_nav_20261129_103118，オドメトリの遅れ 0 秒)で
+#   実際/予測 0.6 秒後 0.68・1.2 秒後 0.84・2.4 秒後 0.77 倍と曲がり不足。1.2 秒後が 1 になるのは約 1.8。直進の向きの揺れは 3.5° と小さい
+# angular_gain: 1.5   # 11/28 午後〜11/29 朝
+angular_gain: 1.8
+# 2026-12-03: yaw_ctrl_enable を true にするときは angular_gain を 1.0 に戻す(回り不足は PI の I 項が受け持つ。両方掛けると回りすぎる)
 # 2026-12-02: ω をモデルが出した点の向きの変化 / その点までの時間 から出す(true のとき angular_gain は使わない)。
 # 方位から出す式は 0.15〜0.4 m/s で必要な向きの 3 倍，1 m/s で 1.5 倍の ω を出す(学習の位置のセンサーが車軸より前)。
 # 1 m/s で半分しか回らない(外輪の頭打ち)のと釣り合っていただけなので，yaw_ctrl_enable と一緒に入れる
