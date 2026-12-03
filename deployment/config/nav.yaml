@@ -36,7 +36,7 @@ angular_max_vel: 1.0  # 2026-11-06: 0.5→1.0(本人)。navigation.py の clip �
 #   実際/予測 0.6 秒後 0.68・1.2 秒後 0.84・2.4 秒後 0.77 倍と曲がり不足。1.2 秒後が 1 になるのは約 1.8。直進の向きの揺れは 3.5° と小さい
 # angular_gain: 1.5   # 11/28 午後〜11/29 朝
 # 2026-12-03: 1.8→1.0(本人，分かりにくいので倍率なしに)。omega_from_heading: true の間は使わない。従来の式に戻して走るなら 11/29 は 1.8
-angular_gain: 1.0
+# angular_gain: 1.0   # 使っていない(omega_from_heading: true では読まない)
 # 2026-12-03: yaw_ctrl_enable を true にするときは angular_gain を 1.0 に戻す(回り不足は PI の I 項が受け持つ。両方掛けると回りすぎる)
 # 2026-12-02: ω をモデルが出した点の向きの変化 / その点までの時間 から出す(true のとき angular_gain は使わない)。
 # 方位から出す式は 0.15〜0.4 m/s で必要な向きの 3 倍，1 m/s で 1.5 倍の ω を出す(学習の位置のセンサーが車軸より前)。
@@ -53,7 +53,7 @@ yaw_ctrl_err_max_deg: 15.0   # 1 回に積む誤差の上限[°/s](画像の測�
 yaw_ctrl_wheel_max: 0.98     # 外輪の指令の上限[m/s]。0 で減速しない
 yaw_ctrl_tread: 0.4615       # 左右の車輪の間隔[m](icart_driver の ypspur.param の TREAD)
 yaw_ctrl_min_resp: 0.2       # 位相相関の応答がこれ未満なら測れないとする
-close_threshold: 1.0
+# close_threshold: 1.0   # 使っていない(どのコードからも読まれない)
 
 modality_id: 7
 # modality flags (pose/image/language) are derived automatically from modality_id
@@ -71,8 +71,8 @@ modality_id: 7
 waypoint_select: 0
 # 学習の正規化は metric_waypoint_spacing(0.17) x waypoint_spacing(3) = 0.51 (training/data/dataset.py)
 metric_waypoint_spacing: 0.51
-goal_pose: [10.0, -1.0, 0.0, -1.0]
-goal_image_path: OmniVLA/inference/goal_img.jpg
+# goal_pose: [10.0, -1.0, 0.0, -1.0]   # 使っていない(modality_id 7 の言語だけでは読まない)
+# goal_image_path: OmniVLA/inference/goal_img.jpg   # 使っていない(modality_id 7 の言語だけでは読まない)
 path_frame_id: base_link
 
 # 止まれ: "stop" を含む指示が出たら /cross (std_msgs/Empty) までその指示を保持する(動くかはモデルが決める。白線で前に詰める)。
@@ -88,7 +88,7 @@ cross_max_sec: 20.0
 # 検証走行で 0.6m: 通常区間の誤停止 0%、横断歩道の停止区間で 86% 停止(残りは止まる前の減速部分)
 # つくばでは下の stop_path_m で止めるので無効。select=0 で 0.12 にすると 0.6 秒先が 0.12 m 未満 = 0.2 m/s 未満で止まり、
 # 白線で前のロボットに続いてゆっくり(0.16〜0.18 m/s)進む動きまで止めてしまう
-stop_distance: 0.0
+# stop_distance: 0.0   # 使っていない(0 = 無効でコードの既定と同じ。stop_path_m で止める)
 # 予測した経路の全点が今の位置からこの距離[m]以内なら止める。0 で無効。0.3 = 4.8 秒で 0.3 m(平均 0.06 m/s)以下のじわじわ進む経路を採用しない
 # つくばのオフライン評価(2026-11-05)では止まる場面の予測が 4.8 秒で 0.1〜0.3 m 進んでいた。学習の zero_stop_m(0.3)と同じ値
 # 2026-11-28: 0.3→0.1(本人)。あわせて，0.6 秒先の点が 0.1 m 未満でも経路が先へ伸びていれば経路の端を目指すようにした(navigation.py)。
