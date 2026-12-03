@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import math
 import re
 import sys
@@ -230,7 +231,14 @@ class OmniVLANavigationNode(Node):
         self.model, self.text_encoder, _ = load_model(str(weights_path), model_params, self.device)
         self.model = self.model.to(self.device).eval()
         self.text_encoder = self.text_encoder.to(self.device).eval()
-        self.get_logger().info(f"Weights loaded: {weights_path.name}")
+        # どの重みで動いているかを取り違えないよう，名前だけでなく大きさ・更新日時・md5 の先頭も出す(2026-12-03)
+        st = weights_path.stat()
+        with weights_path.open("rb") as f:
+            md5 = hashlib.md5(f.read()).hexdigest()
+        self.get_logger().info(
+            f"重み: {weights_path.name} (model_type={self.nav_cfg.get('model_type', '')}，{st.st_size / 1e6:.0f} MB，"
+            f"更新 {time.strftime('%Y-%m-%d %H:%M', time.localtime(st.st_mtime))}，md5 {md5[:8]}…) 場所 {weights_path}"
+        )
 
     def init_model_modality(self) -> None:
         if self.use_goal_image:
