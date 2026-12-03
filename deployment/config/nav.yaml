@@ -7,11 +7,14 @@
 # 比べるときは 1 行だけ有効にする(書き換えたら colcon build --packages-select navvla で install に反映)
 # 2026-11-29: 蛇行を減らすため向きのずらしを減らした v3_yawkeep050 の epoch 6 に差し替え(根拠は EXPERIMENT_LOG 11/29，md5 28e95bf0…)
 #   横断歩道で止まり切れない・前に詰め過ぎるなら v3_final_e8 に戻す
-# weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v3_yawkeep050_e6.pth  # 本命(11/29)
+weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v3_yawkeep050_e6.pth  # 本命(11/29)。12/03 に有効へ戻した
+# 2026-12-03: 11/29 のデータを足して公開重みから学習し直した v4_1129 の epoch 4(md5 6bfa7539…，SSD D:\navvla\weights_1203\v4_1129_e4.pth)。
+#   横断歩道の試験で止まり切れない 0/270(yawkeep050_e6 は 11)，蛇行は同等。実機は未確認。使うときはこのファイル名でロボットに置く
+# weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v4_1129_e4.pth
 # weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v3_final_e8.pth   # 予備(11/28 の本命)
 # weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v3_final_e4.pth  # 予備(次点)
 # weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v2_stop_e10.pth  # 11/06〜の重み
-weights_path: deployment/weights/omnivla-edge_pretrained.pth                   # ファインチューニングなしの公開重み(HF NHirose/omnivla-edge)  # 11/29 比べるため有効
+# weights_path: deployment/weights/omnivla-edge_pretrained.pth                   # ファインチューニングなしの公開重み(HF NHirose/omnivla-edge)  # 11/29 比べるため有効にしていた
 model_type: omnivla-edge
 context_size: 5
 len_traj_pred: 8
