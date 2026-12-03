@@ -11,7 +11,6 @@ context_spacing: 3
 # 学習の走行(津田沼 123146)の /cmd_vel は走行中の中央値 1.0 m/s。上限もそれに合わせる(navigation.py の clip も 1.0)
 linear_max_vel: 1.0
 angular_max_vel: 0.5
-close_threshold: 1.0
 
 modality_id: 7
 # modality flags (pose/image/language) are derived automatically from modality_id
