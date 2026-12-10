@@ -10,7 +10,7 @@ interval_ms: 200
 context_spacing: 3
 # 学習の走行(津田沼 123146)の /cmd_vel は走行中の中央値 1.0 m/s。上限もそれに合わせる(navigation.py の clip も 1.0)
 linear_max_vel: 1.0
-angular_max_vel: 0.5
+angular_max_vel: 1.0  # 2026-12-11: 0.5→1.0(本人)。つくばと揃える
 # close_threshold: 1.0   # 使っていない(どのコードからも読まれない)
 
 modality_id: 7
