@@ -11,6 +11,16 @@ context_spacing: 3
 # 学習の走行(津田沼 123146)の /cmd_vel は走行中の中央値 1.0 m/s。上限もそれに合わせる(navigation.py の clip も 1.0)
 linear_max_vel: 1.0
 angular_max_vel: 1.0  # 2026-12-11: 0.5→1.0(本人)。つくばと揃える
+# 2026-12-11: つくばと同じ角速度の補正を入れる(本人)。値は nav.yaml(つくば)と同じ。戻すときは 2 つとも false
+omega_from_heading: true     # ω = 予測した点の向きの変化 / その点までの時間(angular_gain は使わない)
+yaw_ctrl_enable: true        # ω 優先の減速＋カメラで測った回る速さの PI
+yaw_ctrl_kp: 0.5
+yaw_ctrl_ki: 1.0
+yaw_ctrl_i_max: 0.3
+yaw_ctrl_err_max_deg: 15.0
+yaw_ctrl_wheel_max: 0.98
+yaw_ctrl_tread: 0.4615
+yaw_ctrl_min_resp: 0.2
 # close_threshold: 1.0   # 使っていない(どのコードからも読まれない)
 
 modality_id: 7
