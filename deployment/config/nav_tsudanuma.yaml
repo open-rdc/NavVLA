@@ -1,6 +1,7 @@
 # 津田沼用(2026-11-04 の nav.yaml を 11-05 に残したもの)。使うときは nav_config:=<このファイル> で渡す
 # 魚眼 fisheye_tsudanuma_v2 の epoch 22 (model_epoch_022.pth)。SSD の h100_weights_backup_20261022 から deployment/weights/ に置く
-weights_path: deployment/weights/omnivla-edge_fisheye_tsudanuma_v2_e22.pth
+# 2026-12-11: 第5章と同じ v4_aug の e21 に(旧: deployment/weights/omnivla-edge_fisheye_tsudanuma_v2_e22.pth)。A4500 の NavVLA/training/runs/fisheye_tsudanuma_v4_aug_omnivla/model_epoch_021.pth を deployment/weights/ に置く
+weights_path: deployment/weights/omnivla-edge_fisheye_tsudanuma_v4_aug_e21.pth
 model_type: omnivla-edge
 context_size: 5
 len_traj_pred: 8
@@ -58,8 +59,11 @@ stop_path_m: 0.0
 # トポマップは deployment/scripts/create_topomap.py で tsudanuma_20261013_123146 から作る(--saved-step 10 --crop-size 0)。SSD の weights/navvla/topomap から data/ に置く
 # ※この周回は学習に使った周回。卒論 6.2 節(学習データとは別の 1 周から作成)と合わないので、本番前に作り直すか記述を直す
 use_toponav: true
-topomap_path: data/tsudanuma_toponav/topomap.yaml
-topomap_image_dir: data/tsudanuma_toponav/images
+# 2026-12-11: 地図はノード間隔 5(10/24 に本番と決めたもの)の指示を替えた 2 種類(本人)。手元 ~/tsudanuma_data/topomap/
+#   _freq: 各区間の指示を学習データでその場所に一番多い指示に(vla-nav-experiments data_tools/tsudanuma/topomap_prompts/make_freq_map.py)
+#   _freq_para: _freq の 47 種類を学習に無い言い換えに(paraphrases.tsv)。images は tsudanuma_toponav_step5/images の実体を写す
+topomap_path: data/tsudanuma_toponav_step5_freq/topomap.yaml
+topomap_image_dir: data/tsudanuma_toponav_step5/images
 placenet_weight_path: deployment/weights/placenet.pt
 toponav_crop_size: 0        # 魚眼は切り出さない(トポマップ作成時と揃える)
 # 遷移窓 [lower, upper): 1周期(0.2秒)で「その場 or 1ノード前進」。[-1,1) だと full2 で追従しなかった(2026-10-16)
@@ -67,3 +71,10 @@ toponav_window_lower: 0
 toponav_window_upper: 2
 toponav_window_radius: 2
 toponav_min_score: 0.4      # ピーク±2ノードの確率の和がこれ未満なら指示を変えない
+toponav_delta: 5.0          # 10/24 に津田沼で決めた値(つくばは 12)
+# 2026-12-11: つくばと同じく，位置推定を前へ進めるのは前回から 0.25 m 進んだ更新だけ(観測は毎回)。自律で止めている間は推定を進めない(navigation.py)
+toponav_advance_m: 0.25
+cmd_distance_scale: 0.935
+# 止まる予測を保つ(つくばと同じ，navvla/stop_hold.py)。v4_aug は人の手前で止まるので，止まると進むの行き来を抑える
+stop_hold_sec: 1.5
+go_confirm_sec: 1.0
