@@ -63,7 +63,7 @@ use_toponav: true
 #   _freq: 各区間の指示を学習データでその場所に一番多い指示に(vla-nav-experiments data_tools/tsudanuma/topomap_prompts/make_freq_map.py)
 #   _freq_para: _freq の 47 種類を学習に無い言い換えに(paraphrases.tsv)。images は tsudanuma_toponav_step5/images の実体を写す
 topomap_path: data/tsudanuma_toponav_step5_freq/topomap.yaml
-topomap_image_dir: data/tsudanuma_toponav_step5/images
+topomap_image_dir: data/tsudanuma_toponav_step5_freq/images  # 言い換えの地図でも同じ画像(_freq_para/images でもよい)
 placenet_weight_path: deployment/weights/placenet.pt
 toponav_crop_size: 0        # 魚眼は切り出さない(トポマップ作成時と揃える)
 # 遷移窓 [lower, upper): 1周期(0.2秒)で「その場 or 1ノード前進」。[-1,1) だと full2 で追従しなかった(2026-10-16)
