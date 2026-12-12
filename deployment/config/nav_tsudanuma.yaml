@@ -14,6 +14,7 @@ linear_max_vel: 1.0
 angular_max_vel: 1.0  # 2026-12-11: 0.5→1.0(本人)。つくばと揃える
 # 2026-12-11: つくばと同じ角速度の補正を入れる(本人)。値は nav.yaml(つくば)と同じ。戻すときは 2 つとも false
 omega_from_heading: true     # ω = 予測した点の向きの変化 / その点までの時間(angular_gain は使わない)
+spin_min_deg: 15.0          # 2026-12-12: 経路の点が近くても向きが 15° 以上変われば並進 0 で回る(12/11 の U ターンで止まったため。0 で切)
 yaw_ctrl_enable: true        # ω 優先の減速＋カメラで測った回る速さの PI
 yaw_ctrl_kp: 0.5
 yaw_ctrl_ki: 1.0

@@ -139,6 +139,8 @@ class OmniVLANavigationNode(Node):
         # 方位から出す式は，学習の位置(LIO のセンサー)が車軸より前にあって回ると横へ振られるため，
         # 必要な向きの変化に対して 0.15〜0.4 m/s で 3 倍，1 m/s で 1.5 倍の ω を出していた(11/29 の手動の周回，EXPERIMENT_LOG)
         self.omega_from_heading = bool(self.nav_cfg.get("omega_from_heading", False))
+        # 2026-12-12: その場で回る予測を捨てない向きの変化のしきい値[deg](0 で切)。action_to_waypoints_and_cmd_vel を参照
+        self.spin_min_deg = float(self.nav_cfg.get("spin_min_deg", 0.0))
         # 2026-12-02: ω 優先の減速＋カメラで測った回る速さの PI(yaw_rate_control.py)。false で従来どおり
         self.yaw_ctrl = None
         if bool(self.nav_cfg.get("yaw_ctrl_enable", False)):
@@ -590,14 +592,25 @@ class OmniVLANavigationNode(Node):
         dx *= self.waypoint_spacing
         dy *= self.waypoint_spacing
 
-        if math.hypot(dx, dy) < self.stop_distance:
-            return waypoints, 0.0, 0.0
-        if self.stop_path_m > 0 and float(np.hypot(waypoints[:, 0], waypoints[:, 1]).max()) * self.waypoint_spacing <= self.stop_path_m:
-            return waypoints, 0.0, 0.0
-
         eps = 0.1
         # 予測点の間隔は context_spacing 周期。spacing 1 のときの 0.2 秒と同じ関係を保つ
         dt = (self.interval_ms / 1000.0) * self.context_spacing
+
+        # 2026-12-12: その場で回る予測(位置はほぼ動かず，向きだけ変わる)を止まる予測として捨てない(12/11 津田沼の U ターン)。
+        # 選んだ点が eps 未満でも，どこかの点の向きが spin_min_deg 以上変わっていれば，並進 0・向きの変化をその点までの時間で割った ω で回る。
+        # 止まる判定(stop_distance・stop_path_m)より先に見る。spin_min_deg 0 で切(従来どおり)
+        spin_w = None
+        if self.omega_from_heading and self.spin_min_deg > 0 and abs(dx) < eps and abs(dy) < eps:
+            psi = np.arctan2(waypoints[:, 3], waypoints[:, 2])
+            k = int(np.argmax(np.abs(psi)))
+            if abs(float(psi[k])) >= math.radians(self.spin_min_deg):
+                spin_w = float(psi[k]) / (dt * (k + 1))
+
+        if spin_w is None:
+            if math.hypot(dx, dy) < self.stop_distance:
+                return waypoints, 0.0, 0.0
+            if self.stop_path_m > 0 and float(np.hypot(waypoints[:, 0], waypoints[:, 1]).max()) * self.waypoint_spacing <= self.stop_path_m:
+                return waypoints, 0.0, 0.0
 
         # 2026-11-28: 選んだ点が eps 未満でも，経路がその先へ伸びていれば(stop_path_m を超えていれば)止めず，
         # 経路でいちばん遠い点を目指す(速度はその点までの時間で割る)。11/28 の bag で，経路は 0.8〜2.7 m 先まで
@@ -605,7 +618,7 @@ class OmniVLANavigationNode(Node):
         # 止まっている間の予測は止まった所から加速する形(横断歩道で /cross の後: 0.03,0.04,0.07,0.16,…,0.95 m)なので，
         # 手前の点では 0.07 m/s にしかならず，止まっている限りずっとその形が出る。遠い点なら平均の速さ(0.2 m/s)で動き出す。
         # 止まれの指示の間はしない(横断歩道前の止まる予測が 4.8 秒で 0.4〜1.0 m 進む形で，先読みすると止まらない)
-        if abs(dx) < eps and abs(dy) < eps and not self.is_stop(self.effective_prompt()):
+        if spin_w is None and abs(dx) < eps and abs(dy) < eps and not self.is_stop(self.effective_prompt()):
             dist = np.hypot(waypoints[:, 0], waypoints[:, 1]) * self.waypoint_spacing
             k = int(np.argmax(dist))
             if k > selected and dist[k] >= eps:
@@ -614,7 +627,10 @@ class OmniVLANavigationNode(Node):
                 hx, hy = float(waypoints[k][2]), float(waypoints[k][3])
                 dt *= (k + 1) / (selected + 1)
 
-        if self.omega_from_heading and not (abs(dx) < eps and abs(dy) < eps):
+        if spin_w is not None:
+            linear_vel = 0.0
+            angular_vel = spin_w
+        elif self.omega_from_heading and not (abs(dx) < eps and abs(dy) < eps):
             # 剛体の回転はどの点で見ても同じなので，予測した向きの変化をその点までの時間で割ればよい(倍率なし)
             linear_vel = max(dx, 0.0) / dt
             angular_vel = math.atan2(hy, hx) / dt
