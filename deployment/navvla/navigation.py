@@ -141,6 +141,8 @@ class OmniVLANavigationNode(Node):
         self.omega_from_heading = bool(self.nav_cfg.get("omega_from_heading", False))
         # 2026-12-12: その場で回る予測を捨てない向きの変化のしきい値[deg](0 で切)。action_to_waypoints_and_cmd_vel を参照
         self.spin_min_deg = float(self.nav_cfg.get("spin_min_deg", 0.0))
+        # 2026-12-18: Pure Pursuit の先読み距離[m]。0 で使わない(従来どおり omega_from_heading など)
+        self.pp_lookahead_m = float(self.nav_cfg.get("pp_lookahead_m", 0.0))
         # 2026-12-02: ω 優先の減速＋カメラで測った回る速さの PI(yaw_rate_control.py)。false で従来どおり
         self.yaw_ctrl = None
         if bool(self.nav_cfg.get("yaw_ctrl_enable", False)):
@@ -600,7 +602,7 @@ class OmniVLANavigationNode(Node):
         # 選んだ点が eps 未満でも，どこかの点の向きが spin_min_deg 以上変わっていれば，並進 0・向きの変化をその点までの時間で割った ω で回る。
         # 止まる判定(stop_distance・stop_path_m)より先に見る。spin_min_deg 0 で切(従来どおり)
         spin_w = None
-        if self.omega_from_heading and self.spin_min_deg > 0 and abs(dx) < eps and abs(dy) < eps:
+        if self.pp_lookahead_m <= 0 and self.omega_from_heading and self.spin_min_deg > 0 and abs(dx) < eps and abs(dy) < eps:
             psi = np.arctan2(waypoints[:, 3], waypoints[:, 2])
             k = int(np.argmax(np.abs(psi)))
             if abs(float(psi[k])) >= math.radians(self.spin_min_deg):
@@ -627,7 +629,18 @@ class OmniVLANavigationNode(Node):
                 hx, hy = float(waypoints[k][2]), float(waypoints[k][3])
                 dt *= (k + 1) / (selected + 1)
 
-        if spin_w is not None:
+        if self.pp_lookahead_m > 0 and spin_w is None and not (abs(dx) < eps and abs(dy) < eps):
+            # 2026-12-18: Pure Pursuit(本人)。予測した経路(原点から各点を結ぶ折れ線)に沿って pp_lookahead_m 先の点へ向かう円弧。
+            # 経路に沿った長さで取るので，予測が円なら曲率はそのまま出る。速さは選んだ点(waypoint_select)まで。
+            # 閉ループ再生(sim_navvla/closedloop_sim.py --control pp --lookahead 2.5)と同じ式。PP のときは spin_min_deg の回転は使わない(再生と同じ)
+            P = np.vstack([[0.0, 0.0], np.asarray(waypoints[:, :2], dtype=float) * self.waypoint_spacing])
+            s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(P, axis=0).T))])
+            L = min(self.pp_lookahead_m, float(s[-1]))
+            lx = float(np.interp(L, s, P[:, 0]))
+            ly = float(np.interp(L, s, P[:, 1]))
+            linear_vel = max(float(waypoints[selected][0]) * self.waypoint_spacing, 0.0) / dt
+            angular_vel = linear_vel * 2.0 * ly / max(lx * lx + ly * ly, 1e-6)
+        elif spin_w is not None:
             linear_vel = 0.0
             angular_vel = spin_w
         elif self.omega_from_heading and not (abs(dx) < eps and abs(dy) < eps):

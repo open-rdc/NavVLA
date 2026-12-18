@@ -1,7 +1,8 @@
 # 津田沼用(2026-11-04 の nav.yaml を 11-05 に残したもの)。使うときは nav_config:=<このファイル> で渡す
 # 魚眼 fisheye_tsudanuma_v2 の epoch 22 (model_epoch_022.pth)。SSD の h100_weights_backup_20261022 から deployment/weights/ に置く
 # 2026-12-11: 第5章と同じ v4_aug の e21 に(旧: deployment/weights/omnivla-edge_fisheye_tsudanuma_v2_e22.pth)。A4500 の NavVLA/training/runs/fisheye_tsudanuma_v4_aug_omnivla/model_epoch_021.pth を deployment/weights/ に置く
-weights_path: deployment/weights/omnivla-edge_fisheye_tsudanuma_v4_aug_e21.pth
+# 2026-12-18: v6_30 の e28 に(本人)。SSD の navvla/tsudanuma_deploy_1218/tsud_v6_30_e28.pth(md5 7c25a03f…)を下の名前で deployment/weights/ に置く(旧: v4_aug_e21)
+weights_path: deployment/weights/omnivla-edge_fisheye_tsudanuma_v6_30_e28.pth
 model_type: omnivla-edge
 context_size: 5
 len_traj_pred: 8
@@ -15,6 +16,9 @@ angular_max_vel: 1.0  # 2026-12-11: 0.5→1.0(本人)。つくばと揃える
 # 2026-12-11: つくばと同じ角速度の補正を入れる(本人)。値は nav.yaml(つくば)と同じ。戻すときは 2 つとも false
 omega_from_heading: true     # ω = 予測した点の向きの変化 / その点までの時間(angular_gain は使わない)
 spin_min_deg: 15.0          # 2026-12-12: 経路の点が近くても向きが 15° 以上変われば並進 0 で回る(12/11 の U ターンで止まったため。0 で切)
+# 2026-12-18: Pure Pursuit(本人)。予測した経路に沿って 2.5 m 先の点へ向かう円弧で ω を出す。閉ループ再生で 12/11 の制御より角の外れが大きく減った。
+# 0 で従来(omega_from_heading)に戻る。PP の間は spin_min_deg の回転は使わない(再生と同じ)
+pp_lookahead_m: 2.5
 yaw_ctrl_enable: true        # ω 優先の減速＋カメラで測った回る速さの PI
 yaw_ctrl_kp: 0.5
 yaw_ctrl_ki: 1.0
