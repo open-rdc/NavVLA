@@ -41,6 +41,12 @@ def generate_launch_description() -> LaunchDescription:
                 default_value="false",
                 description="Launch pfoe (CLIP particle filter) to publish /prompt",
             ),
+            # 2026-12-18: 分岐路の実験。十字キーで分岐の左・直進・右，Y で位置推定のやり直し(nav_tsudanuma_branch.yaml と使う)
+            DeclareLaunchArgument(
+                "use_branch_buttons",
+                default_value="false",
+                description="Launch branch_buttons (D-pad -> /branch_choice L/S/R, Y -> /toponav_reset)",
+            ),
             DeclareLaunchArgument(
                 "episode_data_dir",
                 default_value=episode_data_dir_default,
@@ -58,6 +64,14 @@ def generate_launch_description() -> LaunchDescription:
                     "--preprocess-config",
                     LaunchConfiguration("preprocess_config"),
                 ],
+            ),
+            Node(
+                package="navvla",
+                executable="branch_buttons_node",
+                name="branch_buttons",
+                output="screen",
+                emulate_tty=True,
+                condition=IfCondition(LaunchConfiguration("use_branch_buttons")),
             ),
             # voice guidance
             Node(

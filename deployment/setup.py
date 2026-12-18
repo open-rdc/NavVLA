@@ -48,6 +48,8 @@ setup(
             [
                 os.path.join("config", "nav.yaml"),
                 os.path.join("config", "nav_tsudanuma.yaml"),
+                os.path.join("config", "nav_tsudanuma_branch.yaml"),
+                os.path.join("config", "tsudanuma_branch_prompts.json"),
                 os.path.join("config", "preprocess.yaml"),
                 os.path.join("config", "pfoe.yaml"),
             ],
@@ -73,6 +75,7 @@ setup(
         "console_scripts": [
             "navigation_node = navvla.navigation:main",
             "voice_node = navvla.voice_guidance:main",
+            "branch_buttons_node = navvla.branch_buttons:main",
         ],
     },
 )

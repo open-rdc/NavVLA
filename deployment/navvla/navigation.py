@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import math
 import re
 import sys
@@ -111,6 +112,9 @@ class OmniVLANavigationNode(Node):
         self.cross_sub = self.create_subscription(Empty, "/cross", self.cross_callback, 10)
         # 2026-11-28: コントローラのボタン(buttons[3])で位置推定をその場でやり直す
         self.toponav_reset_sub = self.create_subscription(Empty, "/toponav_reset", self.toponav_reset_callback, 10)
+        # 2026-12-18: 分岐路の実験。/branch_choice("L"/"S"/"R"，十字キーの branch_buttons から)で，
+        # 今の推定ノードでよく使われる左・直進・右の指示(branch_prompts_path の表)に替える
+        self.branch_sub = self.create_subscription(String, "/branch_choice", self.branch_choice_callback, 10)
         self.cmd_pub = self.create_publisher(Twist, "/cmd_vel", 10)
         self.path_pub = self.create_publisher(NavPath, "/path", 10)
         self.debug_image_pub = self.create_publisher(Image, "/debug_image", 10)
@@ -143,6 +147,13 @@ class OmniVLANavigationNode(Node):
         self.spin_min_deg = float(self.nav_cfg.get("spin_min_deg", 0.0))
         # 2026-12-18: Pure Pursuit の先読み距離[m]。0 で使わない(従来どおり omega_from_heading など)
         self.pp_lookahead_m = float(self.nav_cfg.get("pp_lookahead_m", 0.0))
+        # 2026-12-18: false なら位置推定はするが，指示は地図から決めない(分岐路の実験: 指示は /branch_choice だけ)
+        self.toponav_prompt_from_map = bool(self.nav_cfg.get("toponav_prompt_from_map", True))
+        self.branch_prompts = None
+        if self.nav_cfg.get("branch_prompts_path"):
+            bp = self.package_share_dir / str(self.nav_cfg["branch_prompts_path"])
+            self.branch_prompts = json.load(open(bp, encoding="utf-8"))["nodes"]
+            self.get_logger().info(f"分岐の指示の表: {bp} ({len(self.branch_prompts)} ノード)")
         # 2026-12-02: ω 優先の減速＋カメラで測った回る速さの PI(yaw_rate_control.py)。false で従来どおり
         self.yaw_ctrl = None
         if bool(self.nav_cfg.get("yaw_ctrl_enable", False)):
@@ -328,9 +339,29 @@ class OmniVLANavigationNode(Node):
         if index != self.toponav_index:
             self.toponav_index = index
             self.get_logger().info(f"Toponav node={index} score={score:.2f}", throttle_duration_sec=2.0)
+        if not self.toponav_prompt_from_map:
+            return  # 分岐路の実験: 指示は /branch_choice で替える
         prompt = self.toponav.nodes[index].prompt
         if prompt != self.latest_prompt:
             self.prompt_pub.publish(String(data=prompt))
+        self.set_prompt(prompt)
+
+    def branch_choice_callback(self, msg: String) -> None:
+        """十字キー: 今の推定ノードで学習データによく使われた左(L)・直進(S)・右(R)の指示に替える"""
+        c = str(msg.data).strip().upper()[:1]
+        if c not in ("L", "S", "R"):
+            self.get_logger().warn(f"/branch_choice: '{msg.data}' は L/S/R ではない")
+            return
+        if self.branch_prompts is None or self.toponav_index is None:
+            self.get_logger().warn(f"/branch_choice {c}: 位置推定がまだ(表 {'なし' if self.branch_prompts is None else 'あり'})。Y で位置推定してから押す")
+            return
+        row = self.branch_prompts[min(int(self.toponav_index), len(self.branch_prompts) - 1)]
+        prompt = str(row.get(c, ""))
+        if not prompt:
+            self.get_logger().warn(f"/branch_choice {c}: ノード {self.toponav_index} の近くでは学習データにこの向きの指示が無い。指示は替えない")
+            return
+        self.get_logger().info(f"分岐 {c} @ノード {self.toponav_index}: '{prompt}'({row.get('n' + c)} 枚/{row.get('laps' + c)} 周)")
+        self.prompt_pub.publish(String(data=prompt))
         self.set_prompt(prompt)
 
     def toponav_reset_callback(self, msg: Empty) -> None:
