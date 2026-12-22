@@ -92,3 +92,37 @@ def test_visual_gyro_does_not_modify_strips():
     g = VisualGyro()
     g.update(0.0, a); g.update(0.2, b)
     assert np.array_equal(a, a0) and np.array_equal(b, b0)
+
+
+def test_not_moving_discards_integral():
+    """2026-12-22: 進む指令なのに実際は止まっている間は I をためず，モデルの ω をそのまま出す"""
+    c = YawRateController(kp=0.5, ki=1.0, i_max=0.3)
+    for _ in range(50):  # 10 秒止まったまま(回っていない)
+        v, u = c.step(0.8, 0.15, 0.0, 0.2, moving=False)
+        assert u == pytest.approx(0.15)
+        assert c.i == 0.0
+    v, u = c.step(0.8, 0.15, 0.0, 0.2, moving=True)  # 動き出した最初の周期
+    assert u < 0.15 + 0.1
+    # 動いていれば従来どおり積む
+    for _ in range(10):
+        c.step(0.8, 0.15, 0.0, 0.2, moving=True)
+    assert c.i > 0.0
+    # moving を渡さない(測れない)ときは従来どおり
+    c2 = YawRateController()
+    for _ in range(20):
+        c2.step(0.8, 0.15, 0.0, 0.2)
+    assert c2.i == pytest.approx(0.3)
+
+
+def test_odom_speed():
+    from deployment.navvla.yaw_rate_control import OdomSpeed
+    o = OdomSpeed(window=0.5, stale=1.0)
+    assert o.speed(0.0) is None
+    for k in range(11):  # 10 Hz・0.8 m/s
+        o.update(k * 0.1, 0.08 * k, 0.0)
+    assert o.speed(1.0) == pytest.approx(0.8, rel=0.05)
+    assert o.speed(2.5) is None  # 古い
+    s = OdomSpeed()
+    for k in range(11):  # 止まっている
+        s.update(k * 0.1, 1.0, 2.0)
+    assert s.speed(1.0) == pytest.approx(0.0)

@@ -92,11 +92,22 @@ class YawRateController:
         self.p = 0.0
         self.w_ref_prev = None
 
-    def step(self, v: float, w: float, w_meas: Optional[float], dt: float) -> Tuple[float, float]:
-        """v, w: モデルからの目標。w_meas: カメラで測った直前の周期の回る速さ(None は測れない)。dt: 周期[s]"""
+    def step(self, v: float, w: float, w_meas: Optional[float], dt: float,
+             moving: Optional[bool] = None) -> Tuple[float, float]:
+        """v, w: モデルからの目標。w_meas: カメラで測った直前の周期の回る速さ(None は測れない)。dt: 周期[s]。
+        moving: 実際に進んでいるか(オドメトリで測る)。False なら PI を使わない。None は測れない(従来どおり)"""
         if v < self.stop_v:  # 止まっている・その場で回る間は積まず，ためた分も捨てる(止まる→動き出しで残さない)
             self.reset()
             return v, max(-self.w_max, min(self.w_max, w))
+        if moving is False:
+            # 2026-12-22: 進む指令を出しているのに実際は止まっている(非常停止・モーターの電源など)間は，回っていないのは
+            # 回り不足ではないので積まず，ためた分も捨てる。12/22 津田沼の bag で 25 秒止まっている間に I 項が上限 0.3 まで
+            # たまり，動き出した瞬間にモデルの 3〜4 倍の ω 0.6〜0.78 で左へ 63° 回った(2 回)
+            self.reset()
+            u = max(-self.w_max, min(self.w_max, w))
+            if self.wheel_max > 0:
+                v = max(0.0, min(v, self.wheel_max - abs(u) * self.tread / 2.0))
+            return v, u
         if w_meas is not None and self.w_ref_prev is not None:
             e = max(-self.err_max, min(self.err_max, self.w_ref_prev - w_meas))
             self.i = max(-self.i_max, min(self.i_max, self.i + self.ki * e * dt))
@@ -108,3 +119,26 @@ class YawRateController:
         if self.wheel_max > 0:
             v = max(0.0, min(v, self.wheel_max - abs(u) * self.tread / 2.0))
         return v, u
+
+
+class OdomSpeed:
+    """オドメトリ(/Odometry の位置)から直近 window 秒の進んだ速さ[m/s]を出す(2026-12-22)。
+    最後の受信から stale 秒より古い・まだ window 秒ぶん無いときは None(測れない)"""
+
+    def __init__(self, window: float = 0.5, stale: float = 1.0):
+        self.window, self.stale = window, stale
+        self.buf = []  # (受信時刻, x, y)
+
+    def update(self, t: float, x: float, y: float) -> None:
+        self.buf.append((t, x, y))
+        while len(self.buf) > 2 and self.buf[1][0] <= t - self.window:
+            self.buf.pop(0)
+
+    def speed(self, now: float) -> Optional[float]:
+        if not self.buf or now - self.buf[-1][0] > self.stale:
+            return None
+        t0, x0, y0 = self.buf[0]
+        t1, x1, y1 = self.buf[-1]
+        if t1 - t0 < self.window * 0.5:
+            return None
+        return math.hypot(x1 - x0, y1 - y0) / (t1 - t0)

@@ -31,11 +31,12 @@ from .preprocess import build_mask, build_omnivla_edge_inputs, image_to_cv2, loa
 from .stop_hold import StopHold
 from .toponav import TopologicalNavigator
 from .travel_meter import TravelMeter
-from .yaw_rate_control import VisualGyro, YawRateController, strip_of
+from .yaw_rate_control import OdomSpeed, VisualGyro, YawRateController, strip_of
 from .visualize import render_debug_image, to_image_msg
 
 import rclpy
 from geometry_msgs.msg import PoseStamped, Twist
+from nav_msgs.msg import Odometry
 from nav_msgs.msg import Path as NavPath
 from rclpy.node import Node
 from rclpy.utilities import remove_ros_args
@@ -167,6 +168,12 @@ class OmniVLANavigationNode(Node):
                 w_max=float(self.nav_cfg.get("angular_max_vel", 1.0)),
             )
             self.visual_gyro = VisualGyro(min_resp=float(self.nav_cfg.get("yaw_ctrl_min_resp", 0.2)))
+            # 2026-12-22: /Odometry(FAST-LIO)で直近 0.5 秒の速さがこれ未満なら「実際は止まっている」として PI を使わない(I もためない)。
+            # 非常停止などで止まっている間に I 項が上限までたまり，動き出しで大きく回るのを防ぐ。0 で無効。/Odometry が無い・1 秒来ないときは従来どおり
+            self.yaw_ctrl_min_move_vel = float(self.nav_cfg.get("yaw_ctrl_min_move_vel", 0.05))
+            self.odom_speed = OdomSpeed(window=0.5, stale=1.0)
+            self.not_moving_logged = False
+            self.odom_sub = self.create_subscription(Odometry, "/Odometry", self.odom_callback, 10)
         self.path_frame_id = self.nav_cfg.get("path_frame_id", "base_link")
         self.modality_id = self.nav_cfg.get("modality_id", 3)
         self.interval_ms = self.nav_cfg.get("interval_ms", 100)
@@ -581,12 +588,33 @@ class OmniVLANavigationNode(Node):
             return None
         return self.visual_gyro.update(self.obs_image_stamp, strip_of(self.obs_image_bgr))
 
+    def odom_callback(self, msg: Odometry) -> None:
+        p = msg.pose.pose.position
+        self.odom_speed.update(self.get_clock().now().nanoseconds * 1e-9, p.x, p.y)
+
+    def robot_moving(self, linear_vel: float):
+        """実際に進んでいるか(/Odometry の速さ)。測れない・無効のときは None"""
+        if self.yaw_ctrl_min_move_vel <= 0:
+            return None
+        s = self.odom_speed.speed(self.get_clock().now().nanoseconds * 1e-9)
+        if s is None:
+            return None
+        moving = s >= self.yaw_ctrl_min_move_vel
+        stuck = not moving and linear_vel >= self.yaw_ctrl.stop_v
+        if stuck and not self.not_moving_logged:
+            self.get_logger().warn(f"進む指令 {linear_vel:.2f} m/s なのに止まっている(/Odometry {s:.2f} m/s): 回る速さの PI を止めます")
+        elif not stuck and self.not_moving_logged:
+            self.get_logger().info(f"動き出した(/Odometry {s:.2f} m/s): 回る速さの PI を戻します")
+        self.not_moving_logged = stuck
+        return moving
+
     def apply_yaw_ctrl(self, linear_vel: float, angular_vel: float) -> Tuple[float, float]:
         w_meas = self.measure_yaw_rate()
         if linear_vel == 0.0 and angular_vel == 0.0:
             self.yaw_ctrl.reset()  # 止まる予測: そのまま止める
             return 0.0, 0.0
-        return self.yaw_ctrl.step(linear_vel, angular_vel, w_meas, self.interval_ms / 1000.0)
+        return self.yaw_ctrl.step(linear_vel, angular_vel, w_meas, self.interval_ms / 1000.0,
+                                  moving=self.robot_moving(linear_vel))
 
     def publisher_path(self, waypoints: np.ndarray) -> None:
         msg = NavPath()
