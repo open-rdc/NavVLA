@@ -15,7 +15,10 @@ from launch_ros.actions import Node
 def generate_launch_description() -> LaunchDescription:
     package_share = Path(get_package_share_directory("navvla"))
 
-    nav_config_default = str(package_share / "config" / "nav.yaml")
+    # 2026-12-22: 津田沼の通常の走行(地図から指示)を既定に(本人)。分岐路の実験は nav_config:=<share>/config/nav_tsudanuma_branch.yaml use_branch_buttons:=true，
+    # つくばは nav_config:=<share>/config/nav.yaml(旧既定: 12/18〜 nav_tsudanuma_branch.yaml)
+    # 2026-12-29: 言い換えの地図を既定に(本人)。元の指示の地図は nav_config:=<share>/config/nav_tsudanuma.yaml
+    nav_config_default = str(package_share / "config" / "nav_tsudanuma_para.yaml")
     preprocess_config_default = str(package_share / "config" / "preprocess.yaml")
     pfoe_config = str(package_share / "config" / "pfoe.yaml")
 
@@ -44,7 +47,7 @@ def generate_launch_description() -> LaunchDescription:
             # 2026-12-18: 分岐路の実験。十字キーで分岐の左・直進・右，Y で位置推定のやり直し(nav_tsudanuma_branch.yaml と使う)
             DeclareLaunchArgument(
                 "use_branch_buttons",
-                default_value="false",
+                default_value="false",  # 2026-12-22: 通常の走行が既定なので切る(本人)。分岐路の実験では true
                 description="Launch branch_buttons (D-pad -> /branch_choice L/S/R, Y -> /toponav_reset)",
             ),
             DeclareLaunchArgument(
