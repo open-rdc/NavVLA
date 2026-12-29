@@ -22,7 +22,7 @@ omega_from_heading: true     # ω = 予測した点の向きの変化 / その�
 spin_min_deg: 15.0          # 2026-12-12: 経路の点が近くても向きが 15° 以上変われば並進 0 で回る(12/11 の U ターンで止まったため。0 で切)
 # 2026-12-18: Pure Pursuit(本人)。予測した経路に沿って 2.5 m 先の点へ向かう円弧で ω を出す。閉ループ再生で 12/11 の制御より角の外れが大きく減った。
 # 0 で従来(omega_from_heading)に戻る。PP の間は spin_min_deg の回転は使わない(再生と同じ)
-pp_lookahead_m: 2.5
+pp_lookahead_m: 0.0   # 2026-12-18: PP を切る(本人)。omega_from_heading と spin_min_deg 15° に戻る(元は 2.5)
 yaw_ctrl_enable: true        # ω 優先の減速＋カメラで測った回る速さの PI
 yaw_ctrl_kp: 0.5
 yaw_ctrl_ki: 1.0
@@ -70,6 +70,11 @@ stop_path_m: 0.0
 use_toponav: true
 toponav_prompt_from_map: false   # 分岐路の実験: 位置推定はするが指示は十字キー(/branch_choice)だけ
 branch_prompts_path: config/tsudanuma_branch_prompts.json   # make_branch_prompts.py(ノードごとの左・直進・右の指示)
+# 2026-12-18: 十字キーは場所によらず決まった指示にする(本人)。あると上の表より優先。消すと表(ノードごとの指示)に戻る
+branch_fixed_prompts:
+  L: turn left
+  S: go straight
+  R: turn right
 # 2026-12-11: 地図はノード間隔 5(10/24 に本番と決めたもの)の指示を替えた 2 種類(本人)。手元 ~/tsudanuma_data/topomap/
 #   _freq: 各区間の指示を学習データでその場所に一番多い指示に(vla-nav-experiments data_tools/tsudanuma/topomap_prompts/make_freq_map.py)
 #   _freq_para: _freq の 47 種類を学習に無い言い換えに(paraphrases.tsv)。images は tsudanuma_toponav_step5/images の実体を写す

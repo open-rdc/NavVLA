@@ -18,7 +18,7 @@ omega_from_heading: true     # ω = 予測した点の向きの変化 / その�
 spin_min_deg: 15.0          # 2026-12-12: 経路の点が近くても向きが 15° 以上変われば並進 0 で回る(12/11 の U ターンで止まったため。0 で切)
 # 2026-12-18: Pure Pursuit(本人)。予測した経路に沿って 2.5 m 先の点へ向かう円弧で ω を出す。閉ループ再生で 12/11 の制御より角の外れが大きく減った。
 # 0 で従来(omega_from_heading)に戻る。PP の間は spin_min_deg の回転は使わない(再生と同じ)
-pp_lookahead_m: 2.5
+pp_lookahead_m: 0.0   # 2026-12-22: PP を切る(本人)。omega_from_heading と spin_min_deg 15° に戻る(元は 2.5)
 yaw_ctrl_enable: true        # ω 優先の減速＋カメラで測った回る速さの PI
 yaw_ctrl_kp: 0.5
 yaw_ctrl_ki: 1.0

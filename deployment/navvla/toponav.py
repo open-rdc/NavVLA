@@ -35,6 +35,7 @@ class TopologicalNavigator:
         window_lower: int = 0,
         window_upper: int = 2,
         window_radius: int = 2,
+        search_radius: int = 0,
     ) -> None:
         self.topomap_path = Path(topomap_path)
         self.image_dir = Path(image_dir)
@@ -44,6 +45,10 @@ class TopologicalNavigator:
         self.crop_size = int(crop_size)
         # windowed mass（ピーク±window_radius ノードの確率質量）算出用の半径
         self.window_radius = int(window_radius)
+        # 2026-12-05: 今の推定から ±search_radius ノードの外の信念を 0 にする(0 で無効 = 従来どおり地図全体)。
+        # 止まって同じ画像を見続けると，似た遠くのノード(横断歩道どうし・スタートとゴール前)の信念が観測のたびに掛け算で
+        # 膨らみ，最後に逆転して 1,800 ノード先へ飛んでいた(12/05 11:35 の bag: 0→1785, 347→2228)
+        self.search_radius = int(search_radius)
 
         # Bayesian filter パラメータ
         self.delta = float(delta)
@@ -192,6 +197,12 @@ class TopologicalNavigator:
         self.belief /= self.belief.sum()
 
     def _update_belief(self, query_feature: np.ndarray, advance: bool = True) -> None:
+        if self.search_radius > 0:
+            peak = int(np.argmax(self.belief))
+            lo = max(0, peak - self.search_radius)
+            hi = min(len(self.belief), peak + self.search_radius + 1)
+            self.belief[:lo] = 0.0
+            self.belief[hi:] = 0.0
         if advance:
             self._predict()
         # ===== Measurement ステップ：観測尤度でベイズ更新 =====

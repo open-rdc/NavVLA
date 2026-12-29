@@ -10,7 +10,10 @@
 # weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v3_yawkeep050_e6.pth  # 11/29 の本命(11/29 のデータなし)
 # 2026-12-03: 11/29 のデータを足して公開重みから学習し直した v4_1129 の epoch 4(md5 6bfa7539…，SSD D:\navvla\weights_1203\v4_1129_e4.pth)。
 #   横断歩道の試験で止まり切れない 0/270(yawkeep050_e6 は 11)，蛇行は同等。実機は未確認。使うときはこのファイル名でロボットに置く
-weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v4_1129_e4.pth  # 12/04〜の本命(本人 12/03: 古いデータだけの重みは使わない)
+# weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v4_1129_e4.pth  # 12/04〜の本命(本人 12/03: 古いデータだけの重みは使わない)
+# 2026-12-05: 12/04 のデータを足した v4_1204(SSD D:\navvla\weights_1205\v4_1204_e4.pth / e5.pth)。実機は未確認
+weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v4_1204_e4.pth  # md5 c37a854b…  # 12/05〜有効
+# weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v4_1204_e5.pth  # md5 e17a989c…
 # weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v3_final_e8.pth   # 予備(11/28 の本命)
 # weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v3_final_e4.pth  # 予備(次点)
 # weights_path: deployment/weights/omnivla-edge_fisheye_tsukuba_v2_stop_e10.pth  # 11/06〜の重み
@@ -42,12 +45,23 @@ angular_max_vel: 1.0  # 2026-11-06: 0.5→1.0(本人)。navigation.py の clip �
 # 方位から出す式は 0.15〜0.4 m/s で必要な向きの 3 倍，1 m/s で 1.5 倍の ω を出す(学習の位置のセンサーが車軸より前)。
 # 1 m/s で半分しか回らない(外輪の頭打ち)のと釣り合っていただけなので，yaw_ctrl_enable と一緒に入れる
 omega_from_heading: true   # 2026-12-03 有効(本人)
+# 2026-12-05: ω を 1〜omega_lookahead_points 点目(0.6〜2.4 秒先)の「向き / その点までの時間」のうち，いちばん大きく曲がるもので出す。1 で従来どおり 1 点目だけ。
+# 12/05 12:19 の左折(ノード 340〜350)で経路は 4.8 秒先で 50〜70° 曲がるのに 1 点目の向きは 3〜10° で ω 0.1〜0.3 rad/s，0.9 m/s のまま大回りした。
+# 曲がり始めは先の点，曲がっている最中は手前の点が大きくなるので，点を決め打ちせず最大を取る。同じ bag の経路で流すと左折の ω 平均 0.15→0.21，
+# 523 秒の右向きの指令(-0.06〜-0.09)も +0.12 に。ω の最大は 0.36 のまま(直進で大きくならない)
+# 2026-12-05: 一旦無効(本人: 振動が心配)。コメントのままならコードの既定 1 = 従来どおり 1 点目だけ
+# omega_lookahead_points: 4
+# 2026-12-05: 経路(4.8 秒先までの 8 点)の向きの変化の最大が curve_slow_deg を超えたら減速。上限 = linear_max_vel x curve_slow_deg / 向きの変化(下限 curve_min_vel)。
+# ω はそのままなので小さく回る。0 で無効。同じ bag で左折の速さ 0.84→0.52 m/s(回る半径 5.6→2.5 m)，走行全体で減速は動いている時間の 11%，平均 0.80→0.77 m/s
+curve_slow_deg: 25.0
+curve_min_vel: 0.4
+curve_lookahead_points: 8
 # 2026-12-02: ω 優先の減速(外輪の指令 v+|ω|T/2 を yaw_ctrl_wheel_max 以下に。ドライバの linear_max.vel 1.0 で頭打ちになる)と，
 # カメラ画像の帯の横ずれで測った回る速さの PI(傾斜で流される分と回り不足を打ち消す)。
 # Kp 0.5・Ki 1.0: 実走行の再生試験で，回る割合 0.6〜1.0・遅れ 0.1〜0.35 秒のどれでも安定(Kp 1.0 は割合 0.85 以上で振動，Ki 3 は遅れが大きいと悪化)
 yaw_ctrl_enable: true      # 2026-12-03 有効(本人)。戻すときは omega_from_heading と一緒に false
 yaw_ctrl_kp: 0.5
-yaw_ctrl_ki: 1.0
+yaw_ctrl_ki: 1.5          # 2026-12-04: 1.0→1.5(本人)。12/04 11:11 の走行で実際の回り方が目標の 0.87〜0.91 倍(I 項は上限に当たらず)
 yaw_ctrl_i_max: 0.3          # I 項の上限[rad/s]
 yaw_ctrl_err_max_deg: 15.0   # 1 回に積む誤差の上限[°/s](画像の測り違いに引っ張られない)
 yaw_ctrl_wheel_max: 0.98     # 外輪の指令の上限[m/s]。0 で減速しない
@@ -77,13 +91,20 @@ path_frame_id: base_link
 
 # 止まれ: "stop" を含む指示が出たら /cross (std_msgs/Empty) までその指示を保持する(動くかはモデルが決める。白線で前に詰める)。
 # /cross を受けたら、トポマップでその止まれの区間の次の指示(横断歩道を渡る指示など)に切り替え、位置推定が区間を抜けたら地図の指示に戻す。
-# 白線の次が横断歩道の止まれのときは、白線と横断歩道で 1 回ずつ押す(2026-11-05 本人)
+# 白線の次が横断歩道の止まれのときは、白線と横断歩道で 1 回ずつ押す(2026-11-05 本人)。12/05 から cross_merge_stops で 1 回にまとめる
 # トポマップを使わないときは、止まれ以外の指示がこの秒数続いたら戻す
 cross_release_sec: 3.0
 # /cross から渡る指示を出すのは、動いている時間でこの秒数まで(止まって待っている間は数えない)。推定が止まれの区間を
 # 超えないままだと次の止まれを保持できず走り抜けるので、超えたら地図の指示に戻す(まだ止まれの区間ならもう一度止まる)。
 # 横断は学習データで長くても十数秒。次の指示も止まれ(白線の次の横断歩道)のときは、ボタンで次の止まれをそのまま保持し、この上限は使わない
 cross_max_sec: 20.0
+# /cross の後，この距離[m](/cmd_vel の積分)進むまでは推定が止まれの区間を抜けても渡る指示を解除しない。0 で無効(2026-12-05 追加)
+# 12/05 11:35 の bag で /cross の 1 秒後に推定が 347→2228 へ飛び，解除→その先の止まれ(367)を保持して同じ横断歩道で 2 回押した。
+# 地図で隣の横断歩道までは 11 ノード(約 11 m)あるので，その半分ほど
+cross_min_move_m: 5.0
+# 止まれの区間が続く(白線→横断歩道，地図の 754〜768 と 769〜779 など)ときも 1 回の /cross でまとめて渡る(2026-12-05 本人: 1 つの横断歩道で 1 回)。
+# false で従来どおり白線と横断歩道で 1 回ずつ(11/05 の決め方)
+cross_merge_stops: true
 # 予測点(waypoint_select=0, 0.6秒先)までの距離[m]がこれ未満なら止める。0 で無効。3秒先(select=4)で決めた 0.6 を 0.6/3 倍した値
 # 検証走行で 0.6m: 通常区間の誤停止 0%、横断歩道の停止区間で 86% 停止(残りは止まる前の減速部分)
 # つくばでは下の stop_path_m で止めるので無効。select=0 で 0.12 にすると 0.6 秒先が 0.12 m 未満 = 0.2 m/s 未満で止まり、
@@ -94,26 +115,40 @@ cross_max_sec: 20.0
 # 2026-11-28: 0.3→0.1(本人)。あわせて，0.6 秒先の点が 0.1 m 未満でも経路が先へ伸びていれば経路の端を目指すようにした(navigation.py)。
 # 横断歩道で /cross の後に 21 秒止まっていた所(経路 0.95 m)は 0.2 m/s で動き出す
 # 11/28 の bag で止まっていたフレーム 885→479(止まれの指示の間は従来どおり止める)
-stop_path_m: 0.1
+# 2026-12-05: 0.1→0.5→0.3(本人: 人が前にいてもジリジリ進む。0.5 は動き出せない心配があるのでとりあえず 0.3)。12/05 11:21 の bag では人の前で経路 0.1〜0.5 m・0.02〜0.1 m/s で
+# 25 秒以上じわじわ進んでいた。経路 0.1〜0.5 m は 312/846 フレーム(v 中央値 0.03〜0.08)，1 m 以上は 0.36 m/s 以上で進む
+stop_path_m: 0.3
 # 止まる予測を保つ(2026-11-26，navvla/stop_hold.py)。11/07 の実機で前に他のロボットがいる所の予測(4.8 秒先)が
 # 「止まる(0.04 m)」と「進む(約 4 m)」を 1 秒ほどで行き来し，止まりきらず減速するだけだった。
 # 止まる予測が出たら stop_hold_sec 秒は止め，進む予測が go_confirm_sec 秒以上続いたときだけ動き出す。0 で無効
-stop_hold_sec: 1.5
-go_confirm_sec: 1.0
+# 2026-12-04: 1.5/1.0→0.6/0.6(本人)。12/04 11:11 の走行で動き出しのたびに 1.2〜1.4 秒，横断中も 1 回の止まる予測で 1.6 秒止めていた。
+# 同じ走行の予測で流し直すと保つ処理で止める時間 46.8→28.6 秒，止まる⇄動くの切り替え 48→58 回(保たないと 132 回)
+stop_hold_sec: 0.6
+go_confirm_sec: 0.6
 
 # 位置推定: feat/toponav のベイズフィルタ(PlaceNet 特徴)。推定したノードの prompt を言語指示にする(pfoe は使わない)
 # トポマップ: 1 周を通した周回が無いので 10/03 11_19_56 と full1 を横断歩道でつないだもの(2,430 ノード)。SSD の weights/navvla/topomap/tsukuba_loop_step5_m03 を data/ に置く
 # 5 フレームおきで止まっている間は 1 ノードにまとめ，止まれの指示は動き出して 2 m 進むまで延ばした(README.txt)
 # ※学習に使った周回から作っている(評価用 15_39_55 は使っていない)
 use_toponav: true
-topomap_path: data/tsukuba_loop_step5_m03/topomap.yaml
-topomap_image_dir: data/tsukuba_loop_step5_m03/images
+# topomap_path: data/tsukuba_loop_step5_m03/topomap.yaml        # 元の地図
+# topomap_path: data/tsukuba_loop_step5_m03_seen/topomap.yaml    # 12/04: 学習で見た指示の地図(para と比べる，data/para_1203/README.txt)
+# 2026-12-05: 本人「最終的なもの」の地図に差し替え(SSD navvla/topomap_1204/tsukuba_loop_step5_m03_final_1205，README.txt)。
+#   指示を学習データで一番多い指示に(38 区間)，2150〜2162 に止まれを追加(/cross が 1 回増える)，ゴール前 2362〜2428 の画像を 12/04 の周回に，注釈ツールで 35 ノード修正
+topomap_path: data/tsukuba_loop_step5_m03_final_1205/topomap.yaml
+# topomap_image_dir: data/tsukuba_loop_step5_m03/images
+# topomap_image_dir: data/tsukuba_loop_step5_m03_seen/images
+topomap_image_dir: data/tsukuba_loop_step5_m03_final_1205/images
 placenet_weight_path: deployment/weights/placenet.pt
 toponav_crop_size: 0        # 魚眼は切り出さない(トポマップ作成時と揃える)
 # 遷移窓 [lower, upper): 1周期(0.2秒)で「その場 or 1ノード前進」。[-1,1) だと full2 で追従しなかった(2026-10-16)
 toponav_window_lower: 0
 toponav_window_upper: 2
 toponav_window_radius: 2
+# 今の推定から ±この数のノードの外の信念を 0 にする(地図の遠くへ飛ばない)。0 で無効(地図全体)。2026-12-05 追加
+# 12/05 11:35 の bag で 0→1785(スタート直後)，347→2228(横断歩道で /cross の直後，2 回押す原因)と飛んでいた。追いつく飛びは最大 46 ノード
+# 迷ったまま戻れなくなったら /toponav_reset で地図全体から推定し直す
+toponav_search_radius: 100
 toponav_min_score: 0.4      # ピーク±2ノードの確率の和がこれ未満なら指示を変えない
 # 位置推定を前へ進めるのは前に進めてから何 m 進んだ更新だけか(観測は毎回)。0 で従来どおり毎回(0.2 秒ごとに 1 ノードまで)。
 # 進んだ距離は /cmd_vel × cmd_distance_scale の積分。11/29 の屋根付きの道で推定が先走った対策(2026-12-02，

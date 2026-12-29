@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import subprocess
 import math
 import re
 import sys
@@ -39,9 +40,10 @@ from geometry_msgs.msg import PoseStamped, Twist
 from nav_msgs.msg import Odometry
 from nav_msgs.msg import Path as NavPath
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.utilities import remove_ros_args
 from sensor_msgs.msg import Image
-from std_msgs.msg import Bool, Empty, Float32, Int32, String
+from std_msgs.msg import Bool, Empty, Float32, Float32MultiArray, Int32, String
 
 
 print(f"[navigation] 起動 1/4: import 完了 ({time.monotonic() - _T0:.1f}s)", flush=True)
@@ -85,6 +87,9 @@ class OmniVLANavigationNode(Node):
         self.non_stop_since = None
         self.encoded_prompt = None
         self.package_share_dir = package_share_dir
+        self.nav_config_path = Path(nav_config_path)
+        self.preprocess_config_path = Path(preprocess_config_path)
+        self.weights_info = {}
 
         self.nav_cfg = load_yaml(nav_config_path)
         self.preprocess_cfg = load_yaml(preprocess_config_path)
@@ -126,6 +131,16 @@ class OmniVLANavigationNode(Node):
         self.toponav_score_pub = self.create_publisher(Float32, "/toponav_score", 10)
         self.effective_prompt_pub = self.create_publisher(String, "/effective_prompt", 10)
 
+        # 解析用(2026-12-04): 起動時の設定一式を JSON で流す(後から記録を始めても入るよう transient_local，10 秒ごとにも流し直す)と，
+        # 推論ごとの制御の中身(CONTROL_FIELDS の順)。bag だけでどの設定・重み・地図で走ったか，PI と止まる予測の保持が何をしたかを追える
+        self.config_pub = self.create_publisher(
+            String, "/navvla/config", QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        )
+        self.control_pub = self.create_publisher(Float32MultiArray, "/navvla/control", 10)
+        self.config_msg = String(data=json.dumps(self.build_config_info(), ensure_ascii=False, default=str))
+        self.config_pub.publish(self.config_msg)
+        self.config_timer = self.create_timer(10.0, lambda: self.config_pub.publish(self.config_msg))
+
         self.timer = self.create_timer(self.interval_ms / 1000.0, self.timer_callback)
         self.get_logger().info(
             f"起動 4/4: 準備完了 (起動から {time.monotonic() - _T0:.1f}s)。/image_raw と /autonomous を待っています"
@@ -155,6 +170,19 @@ class OmniVLANavigationNode(Node):
             bp = self.package_share_dir / str(self.nav_cfg["branch_prompts_path"])
             self.branch_prompts = json.load(open(bp, encoding="utf-8"))["nodes"]
             self.get_logger().info(f"分岐の指示の表: {bp} ({len(self.branch_prompts)} ノード)")
+        # 2026-12-18: 十字キーで場所によらない決まった指示にする({L: ..., S: ..., R: ...})。あれば branch_prompts_path の表より優先し，位置推定を待たない
+        self.branch_fixed_prompts = {str(k).upper(): str(v) for k, v in (self.nav_cfg.get("branch_fixed_prompts") or {}).items()}
+        if self.branch_fixed_prompts:
+            self.get_logger().info(f"十字キーの指示(固定): {self.branch_fixed_prompts}")
+        # 2026-12-05: ω を 1 点目だけでなく先の点からも出し，いちばん大きく曲がるものを使う(1 で従来どおり 1 点目だけ)。
+        # 12/05 12:19 の左折で経路は 4.8 秒先で 50〜70° 曲がるのに，1 点目(0.6 秒先)の向きは 3〜10° で ω 0.1〜0.3 rad/s しか出ず大回りした。
+        # 場面ごとに合う点が違う(曲がり始めは先の点，曲がっている最中は手前の点)ので，点を決め打ちせず最大を取る
+        self.omega_lookahead_points = int(self.nav_cfg.get("omega_lookahead_points", 1))
+        # 2026-12-05: 経路の向きの変化(先の curve_lookahead_points 点のうち最大)が curve_slow_deg を超えたら減速する。
+        # 速さの上限 = linear_max_vel x curve_slow_deg / 向きの変化(下限 curve_min_vel)。0 で無効
+        self.curve_slow_deg = float(self.nav_cfg.get("curve_slow_deg", 0.0))
+        self.curve_min_vel = float(self.nav_cfg.get("curve_min_vel", 0.4))
+        self.curve_lookahead_points = int(self.nav_cfg.get("curve_lookahead_points", 8))
         # 2026-12-02: ω 優先の減速＋カメラで測った回る速さの PI(yaw_rate_control.py)。false で従来どおり
         self.yaw_ctrl = None
         if bool(self.nav_cfg.get("yaw_ctrl_enable", False)):
@@ -183,6 +211,12 @@ class OmniVLANavigationNode(Node):
         # 推定が止まれの区間を超えないままだと次の止まれを保持できず走り抜けるので、超えたら地図の指示に戻す
         # (まだ止まれの区間なら止まり直す)。2026-11-05 本人と 20 秒に
         self.cross_max_sec = float(self.nav_cfg.get("cross_max_sec", 20.0))
+        # 2026-12-05: /cross の後，この距離[m]進むまでは推定が止まれの区間を抜けても渡る指示を解除しない(0 で従来どおり)。
+        # 12/05 11:35 の bag で /cross の 1 秒後に推定が 347→2228 へ飛び，解除→その先の止まれ(367)を保持して同じ横断歩道で 2 回押した
+        self.cross_min_move_m = float(self.nav_cfg.get("cross_min_move_m", 0.0))
+        # 止まれの区間が続く(白線→横断歩道)ときも 1 回の /cross でまとめて渡る。false で従来どおり区間ごとに 1 回
+        self.cross_merge_stops = bool(self.nav_cfg.get("cross_merge_stops", False))
+        self.cross_travel = TravelMeter(scale=float(self.nav_cfg.get("cmd_distance_scale", 0.935)))
         # 停止以外の指示がこの秒数続いたら横断の上書きを解除する(トポマップを使わないとき)
         self.cross_release_sec = float(self.nav_cfg.get("cross_release_sec", 3.0))
         # 予測点(waypoint_select)までの距離[m]がこれ未満なら止める。0 で無効
@@ -261,6 +295,10 @@ class OmniVLANavigationNode(Node):
             f"重み: {weights_path.name} (model_type={self.nav_cfg.get('model_type', '')}，{st.st_size / 1e6:.0f} MB，"
             f"更新 {time.strftime('%Y-%m-%d %H:%M', time.localtime(st.st_mtime))}，md5 {md5[:8]}…) 場所 {weights_path}"
         )
+        self.weights_info = {
+            "path": str(weights_path), "size": st.st_size, "mtime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
+            "md5": md5,
+        }
 
     def init_model_modality(self) -> None:
         if self.use_goal_image:
@@ -320,6 +358,7 @@ class OmniVLANavigationNode(Node):
             window_lower=int(self.nav_cfg.get("toponav_window_lower", 0)),
             window_upper=int(self.nav_cfg.get("toponav_window_upper", 2)),
             window_radius=int(self.nav_cfg.get("toponav_window_radius", 2)),
+            search_radius=int(self.nav_cfg.get("toponav_search_radius", 0)),
         )
         self.toponav_min_score = float(self.nav_cfg.get("toponav_min_score", 0.4))
         # 2026-12-02: 位置推定を前へ進めるのは，前に進めてから toponav_advance_m 以上進んだ更新だけにする(観測は毎回)。
@@ -334,7 +373,9 @@ class OmniVLANavigationNode(Node):
             + (" (従来どおり毎回)" if self.toponav_advance_m <= 0 else ""))
 
     def cmd_vel_callback(self, msg: Twist) -> None:
-        self.travel.on_cmd(self.get_clock().now().nanoseconds * 1e-9, msg.linear.x)
+        now = self.get_clock().now().nanoseconds * 1e-9
+        self.travel.on_cmd(now, msg.linear.x)
+        self.cross_travel.on_cmd(now, msg.linear.x)
 
     def update_toponav(self) -> None:
         index, score = self.toponav.estimate_current_node(
@@ -354,10 +395,16 @@ class OmniVLANavigationNode(Node):
         self.set_prompt(prompt)
 
     def branch_choice_callback(self, msg: String) -> None:
-        """十字キー: 今の推定ノードで学習データによく使われた左(L)・直進(S)・右(R)の指示に替える"""
+        """十字キー: branch_fixed_prompts があればその決まった指示に，無ければ今の推定ノードで学習データによく使われた左(L)・直進(S)・右(R)の指示に替える"""
         c = str(msg.data).strip().upper()[:1]
         if c not in ("L", "S", "R"):
             self.get_logger().warn(f"/branch_choice: '{msg.data}' は L/S/R ではない")
+            return
+        if self.branch_fixed_prompts.get(c):
+            prompt = self.branch_fixed_prompts[c]
+            self.get_logger().info(f"分岐 {c}: '{prompt}'(固定)")
+            self.prompt_pub.publish(String(data=prompt))
+            self.set_prompt(prompt)
             return
         if self.branch_prompts is None or self.toponav_index is None:
             self.get_logger().warn(f"/branch_choice {c}: 位置推定がまだ(表 {'なし' if self.branch_prompts is None else 'あり'})。Y で位置推定してから押す")
@@ -407,9 +454,14 @@ class OmniVLANavigationNode(Node):
         if self.cross_override:
             if self.cross_until is not None:
                 # 位置推定が保持した止まれの区間を抜けたら地図の指示に戻す
-                if self.toponav_index is not None and self.toponav_index > self.cross_until:
+                if (
+                    self.toponav_index is not None
+                    and self.toponav_index > self.cross_until
+                    and self.cross_travel.moved >= self.cross_min_move_m
+                ):
                     self.cross_override = False
-                    self.get_logger().info("Cross released: passed the stop section")
+                    self.get_logger().info(
+                        f"Cross released: passed the stop section (node {self.toponav_index}, moved {self.cross_travel.moved:.1f} m)")
             else:
                 now = self.get_clock().now().nanoseconds * 1e-9
                 if self.is_stop(prompt):
@@ -456,6 +508,13 @@ class OmniVLANavigationNode(Node):
             # 保持していた止まれより先の止まれの区間に推定がいる(推定が遅れて保持が古いまま残った)ときは、今いる区間を渡る
             self.get_logger().info(f"Latched section {self.latched_end} is behind the estimate {index}: use the current stop section")
             self.latch(index, self.toponav.nodes[index].prompt)
+        if self.cross_merge_stops:
+            # 2026-12-05(本人: 1 つの横断歩道で /cross は 1 回): 次も止まれ(白線の次の横断歩道など)なら，続く止まれの区間を
+            # まとめて 1 回で渡る。渡る指示は続く止まれの区間の次の指示
+            while self.latched_end is not None and self.latched_next is not None and self.is_stop(self.latched_next):
+                end, nxt = self.stop_block(self.latched_end + 1)
+                self.get_logger().info(f"Cross: merge next stop section {self.latched_end + 1}-{end} '{self.latched_next}'")
+                self.latched_end, self.latched_next = end, nxt
         if self.latched_end is not None and self.latched_next is not None and self.is_stop(self.latched_next):
             # 次も止まれ(白線の次の横断歩道など): 渡る指示にはせず、次の止まれの区間をそのまま保持する(時間でも場所でも戻さない)
             self.crossed_end = self.latched_end
@@ -469,6 +528,7 @@ class OmniVLANavigationNode(Node):
         self.cross_prompt = self.latched_next or "No language instruction"
         self.cross_until = self.latched_end
         self.cross_moving_sec = 0.0
+        self.cross_travel.moved = 0.0
         if self.latched_end is not None:
             self.crossed_end = self.latched_end
             self.crossed_next = self.cross_prompt
@@ -487,8 +547,8 @@ class OmniVLANavigationNode(Node):
         if self.cross_moving_sec < self.cross_max_sec:
             return
         self.cross_override = False
-        self.crossed_end = -1  # 渡り切れていないとみなし、止まれの区間にいれば保持し直す
-        self.crossed_next = None
+        # 2026-12-05: 前は crossed_end = -1 にして，推定が遅れて止まれの区間に残っていると保持し直していた(同じ横断歩道で 2 回押す)。
+        # 動いて cross_max_sec 経てば渡っているので，渡った区間(crossed_end まで)は保持し直さない。その先の止まれは今までどおり保持する
         self.get_logger().info(f"Cross timed out ({self.cross_max_sec:.0f}s moving): back to the map instruction")
         self.set_prompt(self.latest_prompt)
 
@@ -568,12 +628,17 @@ class OmniVLANavigationNode(Node):
             )
 
         waypoints, linear_vel, angular_vel = self.action_to_waypoints_and_cmd_vel(action_pred)
+        v_model, w_model = linear_vel, angular_vel
         stop_pred = linear_vel == 0.0 and angular_vel == 0.0
+        held = False
         if self.stop_hold.update(self.get_clock().now().nanoseconds * 1e-9, stop_pred) and not stop_pred:
             linear_vel, angular_vel = 0.0, 0.0  # 進む予測だが，止まる予測を保っている間は止める
+            held = True
 
+        self.last_w_meas = None
         if self.yaw_ctrl is not None:
             linear_vel, angular_vel = self.apply_yaw_ctrl(linear_vel, angular_vel)
+        self.publish_control(v_model, w_model, stop_pred, held, linear_vel, angular_vel)
 
         self.publisher_path(waypoints)
         self.publisher_command_velocity(linear_vel, angular_vel)
@@ -610,11 +675,74 @@ class OmniVLANavigationNode(Node):
 
     def apply_yaw_ctrl(self, linear_vel: float, angular_vel: float) -> Tuple[float, float]:
         w_meas = self.measure_yaw_rate()
+        self.last_w_meas = w_meas
         if linear_vel == 0.0 and angular_vel == 0.0:
             self.yaw_ctrl.reset()  # 止まる予測: そのまま止める
             return 0.0, 0.0
         return self.yaw_ctrl.step(linear_vel, angular_vel, w_meas, self.interval_ms / 1000.0,
                                   moving=self.robot_moving(linear_vel))
+
+    # /navvla/control の中身の順(Float32MultiArray.data)。測れなかった値は NaN
+    CONTROL_FIELDS = (
+        "v_model", "w_model",      # モデルの経路から出した指令(保持・PI の前)
+        "stop_pred", "held",       # 止まる予測か(1/0)，進む予測を保持で止めたか(1/0)
+        "w_meas",                  # カメラで測った回る速さ[rad/s](直前の周期)
+        "p", "i",                  # PI の P 項・I 項[rad/s]
+        "v_out", "w_out",          # 送った /cmd_vel
+    )
+
+    def publish_control(self, v_model, w_model, stop_pred, held, v_out, w_out) -> None:
+        nan = float("nan")
+        yc = self.yaw_ctrl
+        w_meas = getattr(self, "last_w_meas", None)
+        vals = [v_model, w_model, float(stop_pred), float(held),
+                nan if w_meas is None else w_meas,
+                nan if yc is None else yc.p, nan if yc is None else yc.i,
+                v_out, w_out]
+        self.control_pub.publish(Float32MultiArray(data=[float(x) for x in vals]))
+
+    def build_config_info(self) -> dict:
+        """/navvla/config に流す起動時の設定一式"""
+        def md5_of(path):
+            try:
+                with open(path, "rb") as f:
+                    return hashlib.md5(f.read()).hexdigest()
+            except OSError:
+                return None
+
+        def git_info():
+            # ソースの場所: import 元，なければ install の隣の NavVLA
+            for d in (Path(__file__).resolve().parent, self.package_share_dir.resolve().parents[3] / "NavVLA"):
+                try:
+                    run = lambda *a: subprocess.run(["git", "-C", str(d), *a], capture_output=True, text=True, timeout=5)
+                    head = run("rev-parse", "HEAD")
+                    if head.returncode != 0:
+                        continue
+                    return {"dir": str(d), "commit": head.stdout.strip(),
+                            "branch": run("rev-parse", "--abbrev-ref", "HEAD").stdout.strip(),
+                            "dirty": run("status", "--porcelain", "--untracked-files=no").stdout.split("\n")[:-1]}
+                except Exception:  # noqa: BLE001
+                    continue
+            return None
+
+        topomap = self.nav_cfg.get("topomap_path")
+        topomap_abs = None
+        if topomap:
+            q = Path(topomap)
+            topomap_abs = q if q.is_absolute() else self.package_share_dir / q
+        return {
+            "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "nav_config_path": str(self.nav_config_path),
+            "nav_config": self.nav_cfg,
+            "preprocess_config_path": str(self.preprocess_config_path),
+            "preprocess_config": self.preprocess_cfg,
+            "weights": self.weights_info,
+            "topomap": None if topomap_abs is None else {
+                "path": str(topomap_abs), "md5": md5_of(topomap_abs),
+                "nodes": None if self.toponav is None else len(self.toponav.nodes)},
+            "control_fields": list(self.CONTROL_FIELDS),
+            "git": git_info(),
+        }
 
     def publisher_path(self, waypoints: np.ndarray) -> None:
         msg = NavPath()
@@ -706,6 +834,12 @@ class OmniVLANavigationNode(Node):
             # 剛体の回転はどの点で見ても同じなので，予測した向きの変化をその点までの時間で割ればよい(倍率なし)
             linear_vel = max(dx, 0.0) / dt
             angular_vel = math.atan2(hy, hx) / dt
+            if self.omega_lookahead_points > 1:
+                dt_pt = (self.interval_ms / 1000.0) * self.context_spacing  # 予測点 1 つぶんの時間
+                for k in range(selected + 1, min(waypoints.shape[0], self.omega_lookahead_points)):
+                    w_k = math.atan2(float(waypoints[k][3]), float(waypoints[k][2])) / (dt_pt * (k + 1))
+                    if abs(w_k) > abs(angular_vel):
+                        angular_vel = w_k
         elif abs(dx) < eps and abs(dy) < eps:
             linear_vel = 0.0
             angular_vel = 0.0
@@ -718,6 +852,14 @@ class OmniVLANavigationNode(Node):
 
         linear_vel = float(np.clip(linear_vel, 0.0, 1.0))
         angular_vel = float(np.clip(angular_vel, -1.0, 1.0))
+
+        if self.curve_slow_deg > 0 and linear_vel > 0:
+            n_pts = min(waypoints.shape[0], max(1, self.curve_lookahead_points))
+            turn = max(abs(math.atan2(float(waypoints[k][3]), float(waypoints[k][2]))) for k in range(n_pts))
+            th = math.radians(self.curve_slow_deg)
+            if turn > th:
+                # 速さだけ落とす(ω はそのまま = 小さく回る)
+                linear_vel = min(linear_vel, max(self.curve_min_vel, float(self.linear_max_vel) * th / turn))
 
         maxv = float(self.linear_max_vel)
         maxw = float(self.angular_max_vel)
